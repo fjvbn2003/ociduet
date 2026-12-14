@@ -1,0 +1,568 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT-0
+"""Copy a verified OCI image graph to a second registry by immutable digest."""
+
+import argparse
+import base64
+import contextlib
+import hashlib
+import http.client
+import json
+import os
+import re
+import signal
+import ssl
+import sys
+import tempfile
+from pathlib import Path
+from urllib.parse import parse_qsl, quote, urlsplit
+
+VERSION = "0.1.0"
+TOOL = "ociduet"
+
+
+class Refused(Exception):
+    """A sanitized operational error, safe to print."""
+
+
+class Invalid(Refused):
+    """Do not trust the contents returned by this endpoint."""
+
+
+class Usage(Exception):
+    """Invalid local settings. Never include a credential or raw URL."""
+
+
+class Deadline(Exception):
+    pass
+
+
+def expired(*_):
+    raise Deadline()
+
+
+def need(ok, message):
+    if not ok:
+        raise Invalid(message)
+
+
+def unique(items):
+    result = {}
+    for key, value in items:
+        need(key not in result, "duplicate JSON property")
+        result[key] = value
+    return result
+
+
+def reject_constant(_):
+    raise Invalid("invalid JSON number")
+
+
+def decode(data):
+    try:
+        value = json.loads(data.decode("utf-8"), object_pairs_hook=unique, parse_constant=reject_constant)
+    except (ValueError, RecursionError):
+        raise Invalid("invalid JSON response") from None
+    need(isinstance(value, dict), "expected a JSON object")
+    return value
+
+
+def canonical(doc):
+    return json.dumps(doc, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+
+
+def approval(doc):
+    return hashlib.sha256(canonical(doc)).hexdigest()
+
+
+def parse_url(raw, allow_http):
+    # Keep the authority used for TLS, requests and plan identity identical.
+    if not re.fullmatch(r"https?://[!-~]+", raw) or any(c in raw for c in ("\\", "?", "#")):
+        raise Usage("expected an HTTP(S) endpoint with no userinfo, query or fragment")
+    try:
+        u = urlsplit(raw)
+        host = u.hostname
+        port = u.port if u.port is not None else (443 if u.scheme == "https" else 80)
+    except ValueError:
+        raise Usage("invalid host or port") from None
+    authority = r"(?:[A-Za-z0-9.-]+|\[[0-9a-fA-F:]+\])(?::[0-9]+)?"
+    if not host or not port or not re.fullmatch(authority, u.netloc):
+        raise Usage("invalid endpoint authority")
+    if u.scheme == "http" and host not in ("127.0.0.1", "::1") and not allow_http:
+        raise Usage("use HTTPS, or --allow-http only in a trusted test network")
+    addr = "[" + host + "]" if ":" in host else host
+    if port != (443 if u.scheme == "https" else 80):
+        addr += ":" + str(port)
+    return u.scheme + "://" + addr, host, port, u.path
+
+
+def credentials(side):
+    prefix = TOOL.upper() + "_" + side.upper() + "_"
+    user, password, token = [os.getenv(prefix + field) for field in ("USER", "PASSWORD", "TOKEN")]
+    if token is not None:
+        if (
+            user is not None
+            or password is not None
+            or not re.fullmatch(r"[A-Za-z0-9._~+/=-]{1,16384}", token)
+        ):
+            raise Usage("invalid or ambiguous token settings for " + side.upper())
+        return {"Authorization": "Bearer " + token}
+    if user is None and password is None:
+        return {}
+    if not user or not password or ":" in user or any(ord(c) < 32 for c in user + password):
+        raise Usage("provide both user and password for " + side.upper())
+    return {"Authorization": "Basic " + base64.b64encode((user + ":" + password).encode()).decode()}
+
+
+class Endpoint:
+    def __init__(self, raw, side, args, context):
+        self.side = side
+        self.origin, self.host, self.port, self.path = parse_url(raw, args.allow_http)
+        self.auth = credentials(side)
+        self.context = context
+        self.timeout = args.timeout
+
+    @contextlib.contextmanager
+    def request(self, method, path, headers=None, body=None, ok=(200,)):
+        if self.origin.startswith("https:"):
+            conn = http.client.HTTPSConnection(
+                self.host, self.port, timeout=self.timeout, context=self.context
+            )
+        else:
+            conn = http.client.HTTPConnection(self.host, self.port, timeout=self.timeout)
+        try:
+            conn.request(method, path, body=body, headers={**self.auth, **(headers or {})})
+            with conn.getresponse() as reply:
+                if reply.status not in ok:
+                    raise Refused(
+                        "endpoint %s returned HTTP %d for %s" % (self.side.upper(), reply.status, method)
+                    )
+                yield reply
+        except (http.client.HTTPException, OSError, ValueError):
+            raise Refused("could not complete %s on endpoint %s" % (method, self.side.upper())) from None
+        finally:
+            conn.close()
+
+
+def read_limited(reply, limit):
+    data = reply.read(limit + 1)
+    need(len(data) <= limit, "response exceeded the byte limit")
+    size = reply.getheader("Content-Length")
+    if size is not None:
+        need(str(len(data)) == size, "incomplete response")
+    return data
+
+
+def health(args, nodes, reasons, metrics):
+    result = dict(schema=1, tool=TOOL, healthy=not reasons, nodes=nodes, reasons=reasons, metrics=metrics)
+    if args.json:
+        print(json.dumps(result, sort_keys=True))
+    elif args.prometheus:
+        print(TOOL + "_healthy", int(not reasons))
+        for name, up in nodes.items():
+            print('%s_node_up{node="%s"} %d' % (TOOL, name, up))
+        for reason in reasons:
+            print('%s_fault{reason="%s"} 1' % (TOOL, reason))
+        for name, value in metrics.items():
+            print(TOOL + "_" + name, value)
+    elif reasons:
+        print("DEGRADED " + ", ".join(reasons))
+    else:
+        print("HEALTHY")
+    return int(bool(reasons))
+
+
+def options(description, source, dest):
+    parser = argparse.ArgumentParser(description=description, allow_abbrev=False)
+    parser.add_argument("--version", action="version", version="%(prog)s " + VERSION)
+    commands = parser.add_subparsers(dest="cmd", required=True)
+    for name, label in (
+        ("plan", "review the proposed changes and get the approval hash"),
+        ("apply", "recheck and carry out a reviewed plan"),
+        ("verify", "read and verify both copies"),
+        ("check", "report pair health without modifying data"),
+    ):
+        cmd = commands.add_parser(name, description=label, help=label, allow_abbrev=False)
+        cmd.add_argument("source", help=source)
+        cmd.add_argument("target", help=dest)
+        cmd.add_argument(
+            "--timeout", type=int, default=300, help="whole operation deadline in seconds (default 300)"
+        )
+        cmd.add_argument("--ca-file", help="PEM trust roots for both HTTPS endpoints")
+        cmd.add_argument(
+            "--allow-http", action="store_true", help="allow cleartext HTTP on an isolated test network"
+        )
+        if name == "apply":
+            cmd.add_argument("--approve", required=True, help="SHA-256 from a reviewed plan")
+        if name in ("check", "plan"):
+            output = cmd.add_mutually_exclusive_group()
+            output.add_argument("--json", action="store_true")
+            if name == "check":
+                output.add_argument("--prometheus", action="store_true")
+        limits(cmd)
+    args = parser.parse_args()
+    if not 1 <= args.timeout <= 86400:
+        raise Usage("--timeout must be between 1 and 86400")
+    if args.cmd == "apply" and not re.fullmatch("[a-f0-9]{64}", args.approve):
+        raise Usage("expected the full 64-character lowercase approval hash")
+    return args
+
+
+def main():
+    os.umask(0o077)
+    args = None
+    try:
+        args = parse_arguments()
+        signal.signal(signal.SIGALRM, expired)
+        signal.alarm(args.timeout)
+        try:
+            context = ssl.create_default_context(cafile=args.ca_file)
+        except (ValueError, OSError):
+            raise Usage("unable to load TLS trust roots") from None
+        a = Endpoint(args.source, "a", args, context)
+        b = Endpoint(args.target, "b", args, context)
+        if (a.host.rstrip("."), a.port) == (b.host.rstrip("."), b.port):
+            raise Usage("use two distinct service endpoints")
+        return perform(args, a, b)
+    except Usage as error:
+        print(TOOL + ":", error, file=sys.stderr)
+        return 2
+    except Deadline:
+        if args and args.cmd == "check":
+            return health(args, dict(a=False, b=False), ["timeout"], {})
+        print(TOOL + ": deadline exceeded. Inspect both endpoints before retrying.", file=sys.stderr)
+    except Refused as error:
+        print(TOOL + ":", error, file=sys.stderr)
+    except (OSError, ValueError, RecursionError, OverflowError):
+        print(TOOL + ": could not validate the response or complete local I/O", file=sys.stderr)
+    except KeyboardInterrupt:
+        print(TOOL + ": interrupted. Review a fresh plan before retrying.", file=sys.stderr)
+    finally:
+        signal.alarm(0)
+    return 1
+
+
+INDEXES = (
+    "application/vnd.oci.image.index.v1+json",
+    "application/vnd.docker.distribution.manifest.list.v2+json",
+)
+MANIFESTS = (
+    "application/vnd.oci.image.manifest.v1+json",
+    "application/vnd.docker.distribution.manifest.v2+json",
+)
+CONFIGS = ("application/vnd.oci.image.config.v1+json", "application/vnd.docker.container.image.v1+json")
+LAYERS = (
+    "application/vnd.oci.image.layer.v1.tar",
+    "application/vnd.oci.image.layer.v1.tar+gzip",
+    "application/vnd.oci.image.layer.v1.tar+zstd",
+    "application/vnd.docker.image.rootfs.diff.tar.gzip",
+)
+ACCEPT = {"Accept": ", ".join(INDEXES + MANIFESTS)}
+SHA = r"sha256:[a-f0-9]{64}"
+TAG = r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}"
+PART = r"[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*"
+REPO = rf"{PART}(?:/{PART})*"
+MAX_MANIFEST = 4 << 20
+
+
+def limits(cmd):
+    cmd.add_argument(
+        "--max-bytes", type=int, default=4 << 30, help="unique bytes in the graph (default 4 GiB)"
+    )
+    cmd.add_argument(
+        "--max-objects", type=int, default=1024, help="unique manifests and blobs (default 1024)"
+    )
+
+
+def parse_arguments():
+    args = options(
+        __doc__,
+        "https://registry/team/app:tag or a full @sha256:... reference",
+        "https://standby/team/app without tag or digest",
+    )
+    if not (0 < args.max_bytes <= 1 << 40 and 0 < args.max_objects <= 16384):
+        raise Usage("expected positive limits up to 1 TiB and 16384 objects")
+    return args
+
+
+class Registry:
+    def __init__(self, client):
+        self.client = client
+        path = client.path
+        if client.side == "a":
+            match = re.fullmatch(rf"/({REPO})(?::{TAG}|@{SHA})", path)
+            if not match:
+                raise Usage("expected a source repository and explicit tag or sha256 digest")
+            self.repo = match[1]
+            self.ref = path[len(self.repo) + 2 :]
+        else:
+            if not re.fullmatch("/" + REPO, path):
+                raise Usage("the destination must be a repository without tag or digest")
+            self.repo = path[1:]
+        if len(self.repo) > 255:
+            raise Usage("repository name exceeds 255 characters")
+        self.base = "/v2/" + self.repo + "/"
+        self.url = client.origin + path
+
+    def probe(self):
+        with self.client.request("GET", "/v2/"):
+            pass
+
+    def manifest(self, ref, limit, optional=False):
+        with self.client.request(
+            "GET", self.base + "manifests/" + ref, headers=ACCEPT, ok=(200, 404) if optional else (200,)
+        ) as reply:
+            if reply.status == 404:
+                return None
+            media = reply.getheader("Content-Type", "").partition(";")[0].strip().lower()
+            need(media in INDEXES + MANIFESTS, "unexpected manifest media type")
+            data = read_limited(reply, min(MAX_MANIFEST, limit))
+            key = "sha256:" + hashlib.sha256(data).hexdigest()
+            need(not ref.startswith("sha256:") or key == ref, "unexpected manifest digest")
+            need(reply.getheader("Docker-Content-Digest", key) == key, "wrong digest in manifest header")
+            return media, data, key
+
+    def blob(self, key, size, out=None, optional=False):
+        with self.client.request(
+            "GET", self.base + "blobs/" + key, ok=(200, 404) if optional else (200,)
+        ) as reply:
+            if reply.status == 404:
+                return False
+            need(reply.getheader("Docker-Content-Digest", key) == key, "wrong digest in blob header")
+            need(reply.getheader("Content-Length", str(size)) == str(size), "unexpected blob length")
+            remaining = size
+            sha = hashlib.sha256()
+            while True:
+                data = reply.read(min(1 << 20, remaining + 1))
+                if not data:
+                    break
+                remaining -= len(data)
+                need(remaining >= 0, "blob larger than descriptor")
+                sha.update(data)
+                if out is not None:
+                    out.write(data)
+            need(remaining == 0 and "sha256:" + sha.hexdigest() == key, "blob checksum or size mismatch")
+            return True
+
+    def upload_path(self, location, key):
+        # Upload locations can contain opaque server state. Preserve it exactly,
+        # while limiting authenticated PUTs to this exact origin and repository.
+        need(
+            location is not None
+            and re.fullmatch(r"[!-~]{1,8192}", location)
+            and "#" not in location
+            and "\\" not in location,
+            "invalid upload location",
+        )
+        if location.startswith(self.client.origin + "/"):
+            location = location[len(self.client.origin) :]
+        path, _, query = location.partition("?")
+        prefix = self.base + "blobs/uploads/"
+        need(
+            path.startswith(prefix) and re.fullmatch(r"[a-zA-Z0-9_-]+", path[len(prefix) :]),
+            "upload location outside the destination repository",
+        )
+        need(
+            ";" not in query
+            and all(k.lower() != "digest" for k, _ in parse_qsl(query, keep_blank_values=True)),
+            "ambiguous upload query",
+        )
+        return path + "?" + (query + "&" if query else "") + "digest=" + quote(key, safe="")
+
+    def put(self, obj, root):
+        kind, key = obj["kind"], obj["digest"]
+        if kind == "blobs":
+            with self.client.request(
+                "POST", self.base + "blobs/uploads/", body=b"", ok=(202,)
+            ) as response:
+                path = self.upload_path(response.getheader("Location"), key)
+            media = "application/octet-stream"
+        else:
+            path = self.base + "manifests/" + key
+            media = obj["mediaType"]
+        headers = {"Content-Type": media, "Content-Length": str(obj["size"])}
+        with (root / key[7:]).open("rb") as stream:
+            with self.client.request("PUT", path, body=stream, headers=headers, ok=(201,)) as response:
+                need(
+                    response.getheader("Docker-Content-Digest", key) == key,
+                    "unexpected digest after upload",
+                )
+
+    def present(self, obj):
+        key, size = obj["digest"], obj["size"]
+        if obj["kind"] == "blobs":
+            return self.blob(key, size, optional=True)
+        result = self.manifest(key, size, optional=True)
+        if result is None:
+            return False
+        media, data, _ = result
+        need(len(data) == size and media == obj["mediaType"], "destination descriptor mismatch")
+        return True
+
+
+class Graph:
+    """Visit children first, verify each digest once, stage only during apply."""
+
+    def __init__(self, source, args, root):
+        self.source = source
+        self.root = root
+        self.objects = []
+        self.seen = {}
+        self.total = 0
+        self.metadata = 0
+        self.args = args
+
+    def register(self, kind, key, media, size):
+        info = dict(kind=kind, digest=key, mediaType=media, size=size)
+        if key in self.seen:
+            need(info == self.seen[key], "contradictory descriptors")
+            return None
+        self.total += size
+        need(self.total <= self.args.max_bytes, "graph exceeds --max-bytes")
+        need(len(self.seen) < self.args.max_objects, "graph exceeds --max-objects")
+        if kind == "manifests":
+            self.metadata += size
+            need(size <= MAX_MANIFEST and self.metadata <= 64 << 20, "manifest metadata too large")
+        self.seen[key] = info
+        return info
+
+    def descriptor(self, desc, allowed, depth):
+        need(
+            isinstance(desc, dict) and not {"urls", "data", "artifactType"}.intersection(desc),
+            "external, embedded and artifact descriptors are unsupported",
+        )
+        key, size, media = desc.get("digest"), desc.get("size"), desc.get("mediaType")
+        need(isinstance(key, str) and re.fullmatch(SHA, key), "expected a sha256 descriptor")
+        need(type(size) is int and size >= 0 and media in allowed, "invalid descriptor type or size")
+        kind = "manifests" if media in INDEXES + MANIFESTS else "blobs"
+        obj = self.register(kind, key, media, size)
+        if not obj:
+            return
+        if kind == "blobs":
+            if self.root:
+                with (self.root / key[7:]).open("xb") as out:
+                    self.source.blob(key, size, out)
+            else:
+                self.source.blob(key, size)
+            self.objects.append(obj)
+        else:
+            actual, data, _ = self.source.manifest(key, size)
+            need(media == actual and size == len(data), "child manifest differs from its descriptor")
+            self.expand(obj, data, depth)
+
+    def expand(self, obj, data, depth):
+        need(depth <= 8, "index nesting too deep")
+        media = obj["mediaType"]
+        doc = decode(data)
+        need(
+            type(doc.get("schemaVersion")) is int
+            and doc["schemaVersion"] == 2
+            and doc.get("mediaType", media) == media,
+            "unsupported schema or media type",
+        )
+        need(
+            "subject" not in doc and "artifactType" not in doc, "referrers and artifacts are unsupported"
+        )
+        if media in INDEXES:
+            entries = doc.get("manifests")
+            need(
+                isinstance(entries, list) and entries and "layers" not in doc and "config" not in doc,
+                "invalid or empty image index",
+            )
+            for desc in entries:
+                self.descriptor(desc, INDEXES + MANIFESTS, depth + 1)
+        else:
+            layers = doc.get("layers")
+            need(isinstance(layers, list) and "manifests" not in doc, "invalid image layers")
+            self.descriptor(doc.get("config"), CONFIGS, depth)
+            for desc in layers:
+                self.descriptor(desc, LAYERS, depth)
+        if self.root:
+            (self.root / obj["digest"][7:]).write_bytes(data)
+        self.objects.append(obj)
+
+    def load(self):
+        media, data, key = self.source.manifest(self.source.ref, self.args.max_bytes)
+        self.expand(self.register("manifests", key, media, len(data)), data, 0)
+        return key
+
+
+def perform(args, a, b):
+    src, dst = Registry(a), Registry(b)
+    with contextlib.ExitStack() as cleanup:
+        work = Path(cleanup.enter_context(tempfile.TemporaryDirectory())) if args.cmd == "apply" else None
+        graph = Graph(src, args, work)
+        nodes = dict(a=False, b=False)
+        reasons = []
+        metrics = {}
+        if args.cmd == "check":
+            for side, registry in (("a", src), ("b", dst)):
+                try:
+                    registry.probe()
+                    nodes[side] = True
+                except Refused:
+                    reasons.append("source_unavailable" if side == "a" else "target_unavailable")
+            if reasons:
+                return health(args, nodes, reasons, metrics)
+        phase = "source"
+        try:
+            key = graph.load()
+            manifests = sum(obj["kind"] == "manifests" for obj in graph.objects)
+            metrics = dict(
+                manifests=manifests, blobs=len(graph.objects) - manifests, total_bytes=graph.total
+            )
+            phase = "target"
+            missing = [obj for obj in graph.objects if not dst.present(obj)]
+            metrics["missing_objects"] = len(missing)
+            phase = "source"
+            if not src.ref.startswith("sha256:") and src.manifest(src.ref, MAX_MANIFEST)[2] != key:
+                raise Invalid("source tag changed during verification")
+        except Refused as exc:
+            if args.cmd != "check":
+                raise
+            if isinstance(exc, Invalid):
+                reasons.append(phase + "_invalid")
+            else:
+                nodes["a" if phase == "source" else "b"] = False
+                reasons.append(phase + "_unavailable")
+            return health(args, nodes, reasons, metrics)
+        if args.cmd == "check":
+            return health(args, nodes, ["missing_objects"] if missing else [], metrics)
+        target = dst.url + "@" + key
+        plan = dict(
+            schema=1,
+            tool=TOOL,
+            source=src.url,
+            target=target,
+            root=key,
+            metrics=metrics,
+            objects=graph.objects,
+            missing=[obj["digest"] for obj in missing],
+        )
+        plan["approval"] = approval(plan)
+        if args.cmd == "plan":
+            if args.json:
+                print(json.dumps(plan, sort_keys=True))
+            else:
+                print("Source", src.url)
+                print("Target", target)
+                print("%d manifests and %d blobs, %d bytes" % (manifests, metrics["blobs"], graph.total))
+                for obj in missing:
+                    print("add", obj["kind"], obj["digest"], obj["size"], "bytes")
+                print("Approval", plan["approval"])
+            return 0
+        if args.cmd == "apply":
+            if plan["approval"] != args.approve:
+                raise Refused("reviewed plan changed. Review the new digests and missing objects")
+            for obj in missing:
+                dst.put(obj, work)
+            if missing and not all(dst.present(obj) for obj in graph.objects):
+                raise Refused("incomplete transfer. Check the plan again")
+        elif missing:
+            raise Refused("%d missing objects on the standby. Review a plan" % len(missing))
+        print("Verified", target)
+        return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

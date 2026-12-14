@@ -1,0 +1,115 @@
+# ociduet
+
+[한국어](README.ko.md) · [CI](https://github.com/fjvbn2003/ociduet/actions/workflows/ci.yml) · [Two-VM trial](tests/two-guest.json) · [Contributing](CONTRIBUTING.md) · [Branch policy](BRANCHING.md) · [Security](SECURITY.md)
+
+**Keep a verified, digest-addressed copy of a release on a second OCI registry.**
+
+A tag moves between review and deployment. Someone interrupts a copy after
+the first layer. A standby already has its own `stable` tag. In each case,
+inspect the complete image graph and make an explicit decision before writing.
+
+```text
+A  team/app:stable  ──►  image index  ──►  amd64 image ─┐
+                                   └───►  arm64 image ─┴─► shared layer
+                                                 │
+                                       check SHA-256 and size
+                                                 ▼
+B  team/app@sha256:…  ◄────  write missing blobs, images, then the index
+```
+
+No daemon or Docker socket required. Copy [bin/ociduet](bin/ociduet) to a
+trusted Linux or macOS machine with Python 3.9+. Use two different registry
+endpoints. The command never pushes or deletes a tag.
+
+## Try it with two disposable registries
+
+```sh
+make lint test       # local HTTP fixtures, no external services
+make integration     # two pinned Distribution containers on loopback
+```
+
+Docker or rootless Podman is required only for the integration test.
+Select Podman with `RUNTIME=podman make integration`. The fixture builds a
+tiny OCI image index for Linux amd64 and arm64 with a shared layer. It
+moves a tag after review, simulates an interrupted upload, then reads all
+six objects back independently and checks that B kept its original tag.
+[Recorded on separate VMs](tests/two-guest.json).
+
+## Review one release
+
+```sh
+src=https://registry-a.example.org/team/app:stable
+dst=https://registry-b.example.org/recovery/app
+bin/ociduet plan "$src" "$dst"
+```
+
+Review the source, pinned destination digest, missing object list and
+byte total. Match the root digest to a trusted release record. Copy the
+printed 64-character approval into `REVIEWED_PLAN` after review.
+
+```sh
+bin/ociduet apply "$src" "$dst" --approve "$REVIEWED_PLAN"
+bin/ociduet verify "$src" "$dst"
+bin/ociduet check "$src" "$dst" --json
+```
+
+Keep the verified target reference with your recovery record. For a
+repeatable audit, replace `:stable` on the source with the recorded
+`@sha256:…` digest. A client pulling the image uses the registry host,
+repository and digest without the URL scheme. Check B's retention policy
+first. A garbage collector configured to remove untagged images can remove
+a digest-only copy. Reserve a protected repository and test retention over
+a full cleanup cycle before relying on it.
+
+### What the approval covers
+
+- `plan --json` reads and hashes the entire source graph and every present
+  object on B. It binds both endpoints, the root, descriptors and missing set.
+- `apply` repeats those reads and stages verified source bytes in a private
+  temporary directory. An expired plan stops before the first upload.
+  A later move of the source tag cannot change the staged bytes.
+- Publication uses children before parents and verifies the destination.
+  An interrupted upload can leave partial content. Inspect a new plan
+  and approve only the remaining work. There is no cross-registry transaction.
+- `check` and `verify` read complete payloads. Schedule for the expected
+  storage and network load. The approval hash is reproducible and grants
+  no access by itself. Control who has write credentials separately.
+
+### Credentials and bounds
+
+Use short-lived credentials injected by the environment. Set
+`OCIDUET_A_TOKEN` and `OCIDUET_B_TOKEN` for existing bearer tokens, or pair
+`OCIDUET_A_USER` with `OCIDUET_A_PASSWORD` and likewise for B. Anonymous
+access is possible if unset. Grant A pull and B pull plus push only during
+`apply`. Supply trusted PEM roots with `--ca-file`. Use HTTPS. Plain HTTP
+outside literal loopback requires `--allow-http` and exposes credentials
+to the test network. Redirects and external upload locations are refused.
+Use a registry that serves blobs directly and returns same-origin upload
+URLs. Credential helpers and challenge-based token exchange are unsupported.
+
+| Option | Default | Scope |
+| --- | --- | --- |
+| `--max-objects` | 1,024 | Unique descriptors, including the root |
+| `--max-bytes` | 4 GiB | Sum of unique payload sizes, excluding repeated transfers |
+| `--timeout` | 300 s | Deadline for one invocation |
+
+Allow disk space on the operator host for a full copy during `apply`.
+Manifest limits are 4 MiB each, 64 MiB in total and eight levels below
+the root. `check --prometheus` emits fixed metrics and reason codes without
+repository names. Exit 0 means verified, 1 means drift or operational
+failure, and 2 indicates invalid arguments or configuration.
+
+## Recovery boundary
+
+Supports SHA-256 [OCI image manifests and indexes](https://github.com/opencontainers/image-spec/blob/main/manifest.md)
+and common Docker schema 2 images over the
+[Distribution API](https://github.com/opencontainers/distribution-spec/blob/main/spec.md).
+External layers, embedded data and manifests with a subject or artifact type
+are rejected. Reverse referrers, signatures, provenance, attestations, ACLs
+and other tags are outside this copy. Verify release signatures separately.
+A matching digest alone cannot establish who built the image or whether
+the application is safe to run.
+
+Before a cutover, isolate old writers, verify the pinned release on B
+and test it in isolation. Only an operator may change deployment references.
+No automatic promotion or traffic redirection occurs.

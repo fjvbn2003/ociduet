@@ -1,0 +1,83 @@
+# ociduet
+
+[English](README.md) · [CI](https://github.com/fjvbn2003/ociduet/actions/workflows/ci.yml) · [두 VM 실측](tests/two-guest.json) · [기여 방법](CONTRIBUTING.ko.md) · [브랜치 정책](BRANCHING.md) · [보안](SECURITY.md)
+
+**운영 레지스트리의 이미지 한 개를 두 번째 OCI 레지스트리에 복사하고, 모든 구성 요소를 SHA-256으로 검증합니다.**
+
+검토한 `stable` 태그가 배포 직전에 바뀌거나 전송이 중간에 끊겨도,
+검토한 내용과 현재 상태를 대조한 뒤 누락된 객체만 추가합니다.
+대상의 기존 태그는 그대로 둡니다. 결과물은 `저장소@sha256:…` 형식입니다.
+
+Linux 또는 macOS에서 Python 3.9 이상과 [실행 파일 하나](bin/ociduet)로 동작합니다.
+상주 프로세스나 Docker 소켓이 필요하지 않습니다.
+
+## 실제 레지스트리 두 대로 체험하기
+
+```sh
+make lint test
+make integration
+```
+
+첫 명령은 로컬 HTTP 서버로 동작합니다. 두 번째 명령은 고정된 Distribution
+이미지로 임시 레지스트리를 두 개 띄웁니다. Podman은 `RUNTIME=podman make integration`으로
+선택합니다. amd64와 arm64가 레이어 한 개를 공유하는 이미지를 만들고,
+검토 중 태그 변경, 중단된 업로드에서 이어받기, 여섯 객체의 본문과 대상의 기존 태그
+보존을 확인합니다. [서로 다른 VM 두 대에서 재현한 결과](tests/two-guest.json)도 있습니다.
+
+## 검토하고 복사하기
+
+```sh
+src=https://registry-a.example.org/team/app:stable
+dst=https://registry-b.example.org/recovery/app
+bin/ociduet plan "$src" "$dst"
+```
+
+원본과 대상, 최상위 다이제스트, 누락된 객체, 총용량을 확인합니다.
+신뢰하는 배포 기록과 다이제스트를 대조한 뒤 승인값 64자리를
+`REVIEWED_PLAN`에 직접 지정합니다.
+
+```sh
+bin/ociduet apply "$src" "$dst" --approve "$REVIEWED_PLAN"
+bin/ociduet verify "$src" "$dst"
+bin/ociduet check "$src" "$dst" --json
+```
+
+- `plan --json`은 원본 전체와 대상에 존재하는 객체를 읽고 해시를 계산합니다.
+  승인값은 두 주소, 최상위 다이제스트, 구성 요소 목록과 누락된 객체에 연결됩니다.
+- `apply`는 같은 조건을 다시 검사하고 원본을 비공개 임시 디렉터리에 저장합니다.
+  계획이 달라지면 업로드 전에 중단합니다. 이후 태그가 바뀌어도 이미 검증한 바이트를 전송합니다.
+  블롭, 하위 이미지, 인덱스 순으로 게시한 뒤 대상에서 다시 읽습니다.
+- 중간에 끊기면 일부 객체가 남을 수 있습니다. 남은 작업을 새로 검토하세요.
+  승인값은 누구나 다시 계산할 수 있으므로 쓰기 권한은 별도로 통제하세요.
+- 결과 주소를 배포 기록에 남깁니다. 재검증할 때는 원본의 `:stable`을 기록한
+  `@sha256:…`로 바꿉니다. 이미지 클라이언트에서는 URL 스킴을 제외합니다.
+  **대상에서 태그 없는 이미지를 정리하면 사본도 사라질 수 있습니다.**
+  보존 정책을 적용하고 정리 주기가 지나도 남는지 시험하세요.
+
+## 인증과 자원 한도
+
+환경을 통해 짧게 유효한 `OCIDUET_A_TOKEN`, `OCIDUET_B_TOKEN`을 주입하거나
+`OCIDUET_A_USER`와 `OCIDUET_A_PASSWORD`를 쌍으로 설정합니다. B도 같은 방식입니다.
+미설정 시 익명으로 접근합니다. A와 B에 읽기 권한을 부여하고 반영할 때만 B에 쓰기를 허용하세요.
+HTTPS와 필요한 경우 `--ca-file`로 지정한 PEM 인증서를 사용합니다.
+루프백 IP 외부에서의 평문 HTTP는 격리 시험용 `--allow-http`가 필요하며 인증 정보가 노출될 수 있습니다.
+리디렉션과 다른 서버로의 업로드를 거부합니다. 블롭을 직접 제공하고 같은 서버의 업로드 주소를 반환하는
+레지스트리를 사용하세요. 인증 토큰 자동 발급 기능은 없습니다.
+
+기본값은 고유 객체 1,024개, 고유 데이터 4 GiB, 전체 명령 300초입니다.
+각각 `--max-objects`, `--max-bytes`, `--timeout`으로 지정합니다. 매니페스트는 한 개 4 MiB,
+합계 64 MiB, 최상위 아래 8단계까지 지원합니다. 반복 전송량은 별도이며,
+반영 시 원본 전체를 저장할 여유 공간이 필요합니다. `check`도 모든 본문을 읽습니다.
+`--prometheus`는 저장소 이름 없이 고정 지표를 출력합니다. 종료 코드 0은 검증 성공,
+1은 차이 또는 실행 실패, 2는 인자나 설정 오류입니다.
+
+## 복구 범위
+
+SHA-256 [OCI 이미지](https://github.com/opencontainers/image-spec/blob/main/manifest.md)와
+일반적인 Docker 스키마 2 이미지를 [Distribution API](https://github.com/opencontainers/distribution-spec/blob/main/spec.md)로
+전송합니다. 외부 레이어, 내장 데이터, subject 또는 artifactType이 있는 매니페스트는 거부합니다.
+역방향 참조, 서명, 빌드 출처, 증명, 접근 정책과 다른 태그는 복사하지 않습니다.
+배포 서명과 실행 안전성은 별도로 확인하세요.
+
+전환 전에는 기존 쓰기 경로를 차단하고 B에서 고정한 다이제스트를 검증한 뒤 격리 환경에서 시험합니다.
+운영자가 확인한 후에만 배포 참조를 바꾸세요. 자동 승격이나 자동 트래픽 전환은 없습니다.

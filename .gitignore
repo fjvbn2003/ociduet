@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+.DS_Store
+.venv/
+.env
+.env.*
+.work/
+.ruff_cache/
+*.key
+*.pem
+*.sqlite*
+*.bundle
+*.prom
