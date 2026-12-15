@@ -19,7 +19,8 @@ Linux 또는 macOS에서 Python 3.9 이상과 [실행 파일 하나](bin/ociduet
 이동 확인과 계획 승인, B 단독 검증과 내보내기를 지원합니다.
 
 독립된 레지스트리 두 대를 비교마다 새로 만들고 원본 태그를 검토 후 이동했습니다.
-Skopeo 1.13.3에는 두 경우 모두 `copy --all --preserve-digests`를 썼습니다.
+Ubuntu 24.04의 Skopeo 1.13.3과 Rocky Linux 9.8의 Skopeo 1.22.2에서 같은 결과를
+확인했습니다. 두 복사 방법에 모두 `copy --all --preserve-digests`를 썼습니다.
 두 플랫폼용 이미지의 전체 객체 6개와 마지막 태그를 GET으로 대조했습니다.
 
 | 태그 이동 후 동작 | B로 복사한 이미지 | B의 기존 stable 태그 |
@@ -124,7 +125,8 @@ skopeo copy --all --preserve-digests oci-archive:release.oci.tar oci:restored:co
 ```
 
 Skopeo와 컨테이너 런타임이 있으면 `make offline-reader`로 [복구 실험](tests/offline.py)을
-재현할 수 있습니다. Ubuntu 24.04와 Skopeo 1.13.3에서 레지스트리 제거 후 두 플랫폼의
+재현할 수 있습니다. Ubuntu의 Skopeo 1.13.3과 Rocky Linux의 Skopeo 1.22.2에서
+레지스트리를 제거하고 내보낸 파일을 읽었을 때 두 플랫폼의
 설정과 원본 객체 6개가 모두 일치했습니다. Podman 4.9.3에서도 호스트용 이미지를
 로컬 태그 없이 불러왔습니다. 애플리케이션은 실행하지 않았습니다.
 

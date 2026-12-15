@@ -1,6 +1,29 @@
 {
   "date_utc": "2026-12-15",
   "observed": {
+    "Rocky-amd64": {
+      "image": "docker.io/library/registry@sha256:478f5cb50b0be69cec368703677c25cfc92f69b47dc35ad0d79f797f461f00d2",
+      "results": {
+        "digest": {
+          "copied_reviewed_digest": true,
+          "target_tag_unchanged": true,
+          "verified_objects": 6
+        },
+        "duet": {
+          "copied_reviewed_digest": true,
+          "target_tag_unchanged": true,
+          "verified_objects": 6
+        },
+        "tag": {
+          "copied_reviewed_digest": false,
+          "target_tag_unchanged": false,
+          "verified_objects": 6
+        }
+      },
+      "schema": 1,
+      "skopeo": "skopeo version 1.22.2 commit: 75acafc871cc5dad492ab4428a40a250585798a4",
+      "stale_plan_refused": true
+    },
     "Ubuntu-amd64": {
       "image": "docker.io/library/registry@sha256:478f5cb50b0be69cec368703677c25cfc92f69b47dc35ad0d79f797f461f00d2",
       "results": {

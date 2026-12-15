@@ -29,9 +29,11 @@ you set both references by digest. This may cover your needs. ociduet adds
 a reviewable plan, a check for moved tags before applying, and a standby
 audit and export by digest.
 
-In three fresh registry pairs, we inspected the source tag, moved it, then
-copied with Skopeo 1.13.3 or ociduet. Each release was a two-platform image
-index. Both Skopeo cases used `copy --all --preserve-digests`. Independent
+For each of the three copy methods we created a fresh pair of registries,
+inspected the source tag, then moved it before copying. Ubuntu 24.04 with
+Skopeo 1.13.3 and Rocky Linux 9.8 with Skopeo 1.22.2 gave the same results.
+Each release was a two-platform image index. Both Skopeo cases used
+`copy --all --preserve-digests`. Independent
 GETs checked all six objects byte for byte and the final destination tag.
 
 | Copy after the tag moved | Image on B | B's previous stable tag |
@@ -160,8 +162,9 @@ skopeo copy --all --preserve-digests oci-archive:release.oci.tar oci:restored:co
 ```
 
 Run `make offline-reader` with Skopeo and a container runtime to reproduce the
-[fixture](tests/offline.py). On Ubuntu 24.04 with Skopeo 1.13.3 the registry was
-removed first, then both platform configs and all six original objects matched.
+[fixture](tests/offline.py). We removed the registry before reading the export.
+Both platform configs and all six original objects matched on Ubuntu with
+Skopeo 1.13.3 and on Rocky Linux with Skopeo 1.22.2.
 Podman 4.9.3 also loaded the host image without assigning a local tag.
 The fixture tests data recovery only. It does not start application code.
 
