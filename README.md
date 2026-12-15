@@ -1,6 +1,6 @@
 # ociduet
 
-[한국어](README.ko.md) · [CI](https://github.com/fjvbn2003/ociduet/actions/workflows/ci.yml) · [Two-VM trial](tests/two-guest.json) · [Contributing](CONTRIBUTING.md) · [Branch policy](BRANCHING.md) · [Security](SECURITY.md)
+[한국어](README.ko.md) · [Interactive drill](https://fjvbn2003.github.io/duet-lab/tools.html?tool=ociduet) · [CI](https://github.com/fjvbn2003/ociduet/actions/workflows/ci.yml) · [Two-VM trial](tests/two-guest.json) · [Contributing](CONTRIBUTING.md) · [Branch policy](BRANCHING.md) · [Security](SECURITY.md)
 
 **Keep a verified, digest-addressed copy of a release on a second OCI registry.**
 
@@ -98,6 +98,46 @@ Manifest limits are 4 MiB each, 64 MiB in total and eight levels below
 the root. `check --prometheus` emits fixed metrics and reason codes without
 repository names. Exit 0 means verified, 1 means drift or operational
 failure, and 2 indicates invalid arguments or configuration.
+
+## Recover with only B available
+
+Before an outage, save `standby_sha256` from `plan --json` in an independent
+release record after reviewing and verifying the copy. It is the 64-digit
+root hash. Keep the repository, release identity and signature verification
+result alongside it. Treat a new plan as a new recovery point.
+
+With only B pull access, set `SAVED_STANDBY_SHA256` from that trusted record.
+Use a new file in a private directory on a filesystem supporting hard links.
+
+```sh
+dst=https://registry-b.example.org/recovery/app
+bin/ociduet audit "$dst" --expect-sha256 "$SAVED_STANDBY_SHA256" --json
+pinned="$dst@sha256:$SAVED_STANDBY_SHA256"
+bin/ociduet export "$pinned" --out release.oci.tar --json
+```
+
+Both commands read every reachable descriptor and payload by digest. No tag,
+A address, A credentials or write permission on B is needed. An audit covers
+this graph only. It cannot detect newer releases. Export requires OCI media
+types throughout. It writes an untagged [OCI image layout](https://github.com/opencontainers/image-spec/blob/v1.1.1/image-layout.md)
+in a reproducible tar file, without unpacking any layers. Budget twice the
+image size plus tar overhead for staging. The command rechecks the archive
+before publishing it with mode `0600` and refuses to replace an existing path.
+Record `archive_sha256` separately to check the tar bytes after transfer.
+
+On a Linux recovery host, inspect the index and restore all platforms into
+a fresh local layout. Verify the saved digest and signatures before deployment.
+
+```sh
+skopeo inspect --raw oci-archive:release.oci.tar | sha256sum
+skopeo copy --all --preserve-digests oci-archive:release.oci.tar oci:restored:copy
+```
+
+Run `make offline-reader` with Skopeo and a container runtime to reproduce the
+[fixture](tests/offline.py). On Ubuntu 24.04 with Skopeo 1.13.3 the registry was
+removed first, then both platform configs and all six original objects matched.
+Podman 4.9.3 also loaded the host image without assigning a local tag.
+The fixture tests data recovery only. It does not start application code.
 
 ## Recovery boundary
 

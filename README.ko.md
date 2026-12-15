@@ -1,6 +1,6 @@
 # ociduet
 
-[English](README.md) · [CI](https://github.com/fjvbn2003/ociduet/actions/workflows/ci.yml) · [두 VM 실측](tests/two-guest.json) · [기여 방법](CONTRIBUTING.ko.md) · [브랜치 정책](BRANCHING.md) · [보안](SECURITY.md)
+[English](README.md) · [실패·복구 데모](https://fjvbn2003.github.io/duet-lab/tools.html?tool=ociduet&lang=ko) · [CI](https://github.com/fjvbn2003/ociduet/actions/workflows/ci.yml) · [두 VM 실측](tests/two-guest.json) · [기여 방법](CONTRIBUTING.ko.md) · [브랜치 정책](BRANCHING.md) · [보안](SECURITY.md)
 
 **운영 레지스트리의 이미지 한 개를 두 번째 OCI 레지스트리에 복사하고, 모든 구성 요소를 SHA-256으로 검증합니다.**
 
@@ -70,6 +70,40 @@ HTTPS와 필요한 경우 `--ca-file`로 지정한 PEM 인증서를 사용합니
 반영 시 원본 전체를 저장할 여유 공간이 필요합니다. `check`도 모든 본문을 읽습니다.
 `--prometheus`는 저장소 이름 없이 고정 지표를 출력합니다. 종료 코드 0은 검증 성공,
 1은 차이 또는 실행 실패, 2는 인자나 설정 오류입니다.
+
+## A에 접속할 수 없을 때 복구하기
+
+평소에 복사본을 검토하고 검증한 뒤 `plan --json`의 `standby_sha256`을 별도로 보관하세요.
+최상위 다이제스트의 64자리 해시입니다. 저장소와 릴리스, 서명 검증 결과도 함께 기록합니다.
+복구 시 신뢰하는 기록에서 이 값을 가져와 `SAVED_STANDBY_SHA256`에 지정합니다.
+
+```sh
+dst=https://registry-b.example.org/recovery/app
+bin/ociduet audit "$dst" --expect-sha256 "$SAVED_STANDBY_SHA256" --json
+pinned="$dst@sha256:$SAVED_STANDBY_SHA256"
+bin/ociduet export "$pinned" --out release.oci.tar --json
+```
+
+두 명령 모두 B 읽기 권한만으로 고정한 이미지와 하위 구성 요소를 전부 읽어 검증합니다.
+A 주소나 인증 정보는 사용하지 않습니다. 기록 이후 새 릴리스가 있었는지는 판별할 수 없습니다.
+`export`는 전체가 OCI 미디어 형식일 때만 [OCI 이미지 레이아웃](https://github.com/opencontainers/image-spec/blob/v1.1.1/image-layout.md)을
+태그 없는 tar 파일로 만듭니다. 레이어를 풀거나 실행하지 않습니다. 하드 링크를 지원하는
+비공개 디렉터리에 이미지 크기의 두 배와 tar 부가 정보만큼 여유 공간을 확보하세요.
+저장된 내용을 다시 검증한 후 권한 `0600`으로 공개하며 기존 경로는 덮어쓰지 않습니다.
+tar 자체의 `archive_sha256`은 전송 후 비교할 수 있도록 따로 보관합니다.
+
+아래 Linux 예제는 첫 명령의 결과를 저장한 최상위 해시와 대조한 후 새 디렉터리에
+모든 플랫폼을 복원합니다. 배포 전 서명도 별도로 검증하세요.
+
+```sh
+skopeo inspect --raw oci-archive:release.oci.tar | sha256sum
+skopeo copy --all --preserve-digests oci-archive:release.oci.tar oci:restored:copy
+```
+
+Skopeo와 컨테이너 런타임이 있으면 `make offline-reader`로 [복구 실험](tests/offline.py)을
+재현할 수 있습니다. Ubuntu 24.04와 Skopeo 1.13.3에서 레지스트리 제거 후 두 플랫폼의
+설정과 원본 객체 6개가 모두 일치했습니다. Podman 4.9.3에서도 호스트용 이미지를
+로컬 태그 없이 불러왔습니다. 애플리케이션은 실행하지 않았습니다.
 
 ## 복구 범위
 

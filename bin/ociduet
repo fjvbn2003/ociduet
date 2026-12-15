@@ -7,17 +7,19 @@ import base64
 import contextlib
 import hashlib
 import http.client
+import io
 import json
 import os
 import re
 import signal
 import ssl
 import sys
+import tarfile
 import tempfile
 from pathlib import Path
 from urllib.parse import parse_qsl, quote, urlsplit
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 TOOL = "ociduet"
 
 
@@ -180,11 +182,21 @@ def options(description, source, dest):
         ("plan", "review the proposed changes and get the approval hash"),
         ("apply", "recheck and carry out a reviewed plan"),
         ("verify", "read and verify both copies"),
+        ("export", "write the pinned standby image to a new OCI archive"),
+        ("audit", "check the standby alone against a saved SHA-256 checkpoint"),
         ("check", "report pair health without modifying data"),
     ):
         cmd = commands.add_parser(name, description=label, help=label, allow_abbrev=False)
-        cmd.add_argument("source", help=source)
-        cmd.add_argument("target", help=dest)
+        if name in ("audit", "export"):
+            cmd.add_argument("target", help="standby repository, optionally pinned with @sha256:...")
+            cmd.add_argument("--expect-sha256", help="reviewed image digest if not in the target URL")
+            if name == "export":
+                cmd.add_argument(
+                    "--out", type=Path, required=True, help="unused local path for the OCI tar file"
+                )
+        else:
+            cmd.add_argument("source", help=source)
+            cmd.add_argument("target", help=dest)
         cmd.add_argument(
             "--timeout", type=int, default=300, help="whole operation deadline in seconds (default 300)"
         )
@@ -194,7 +206,7 @@ def options(description, source, dest):
         )
         if name == "apply":
             cmd.add_argument("--approve", required=True, help="SHA-256 from a reviewed plan")
-        if name in ("check", "plan"):
+        if name in ("check", "plan", "audit", "export"):
             output = cmd.add_mutually_exclusive_group()
             output.add_argument("--json", action="store_true")
             if name == "check":
@@ -203,6 +215,16 @@ def options(description, source, dest):
     args = parser.parse_args()
     if not 1 <= args.timeout <= 86400:
         raise Usage("--timeout must be between 1 and 86400")
+    if args.cmd in ("audit", "export"):
+        if "@" in args.target:
+            args.target, ref = args.target.rsplit("@", 1)
+            if args.expect_sha256 is not None or not re.fullmatch(SHA, ref):
+                raise Usage("pin the standby once, with a full @sha256:... digest")
+            args.expect_sha256 = ref[7:]
+        elif args.expect_sha256 is not None:
+            args.expect_sha256 = args.expect_sha256.removeprefix("sha256:")
+        if not args.expect_sha256 or not re.fullmatch("[a-f0-9]{64}", args.expect_sha256):
+            raise Usage("specify the reviewed SHA-256 digest in the URL or with --expect-sha256")
     if args.cmd == "apply" and not re.fullmatch("[a-f0-9]{64}", args.approve):
         raise Usage("expected the full 64-character lowercase approval hash")
     return args
@@ -219,6 +241,8 @@ def main():
             context = ssl.create_default_context(cafile=args.ca_file)
         except (ValueError, OSError):
             raise Usage("unable to load TLS trust roots") from None
+        if args.cmd in ("audit", "export"):
+            return audit(args, Endpoint(args.target, "b", args, context))
         a = Endpoint(args.source, "a", args, context)
         b = Endpoint(args.target, "b", args, context)
         if (a.host.rstrip("."), a.port) == (b.host.rstrip("."), b.port):
@@ -233,7 +257,7 @@ def main():
         print(TOOL + ": deadline exceeded. Inspect both endpoints before retrying.", file=sys.stderr)
     except Refused as error:
         print(TOOL + ":", error, file=sys.stderr)
-    except (OSError, ValueError, RecursionError, OverflowError):
+    except (OSError, ValueError, EOFError, tarfile.TarError, RecursionError, OverflowError):
         print(TOOL + ": could not validate the response or complete local I/O", file=sys.stderr)
     except KeyboardInterrupt:
         print(TOOL + ": interrupted. Review a fresh plan before retrying.", file=sys.stderr)
@@ -401,7 +425,7 @@ class Registry:
 
 
 class Graph:
-    """Visit children first, verify each digest once, stage only during apply."""
+    """Visit children first, verify each digest once, stage for apply or export."""
 
     def __init__(self, source, args, root):
         self.source = source
@@ -481,10 +505,107 @@ class Graph:
             (self.root / obj["digest"][7:]).write_bytes(data)
         self.objects.append(obj)
 
-    def load(self):
-        media, data, key = self.source.manifest(self.source.ref, self.args.max_bytes)
+    def load(self, ref=None):
+        media, data, key = self.source.manifest(ref or self.source.ref, self.args.max_bytes)
         self.expand(self.register("manifests", key, media, len(data)), data, 0)
         return key
+
+
+def archive_image(graph, key, output):
+    """Write a deterministic OCI image layout. Never unpack an image layer."""
+    need(
+        all(obj["mediaType"].startswith("application/vnd.oci.image.") for obj in graph.objects),
+        "export requires OCI media types throughout. The registry copy is unchanged",
+    )
+    root = graph.seen[key]
+    descriptor = {field: root[field] for field in ("mediaType", "digest", "size")}
+    # Leave the image untagged so loading it cannot replace a local tag.
+    index = dict(schemaVersion=2, mediaType=INDEXES[0], manifests=[descriptor])
+    headers = {"oci-layout": canonical({"imageLayoutVersion": "1.0.0"}), "index.json": canonical(index)}
+    stage = graph.root / "image.tar"
+    folders = ("blobs", "blobs/sha256")
+    with stage.open("xb") as raw:
+        with tarfile.open(fileobj=raw, mode="w", format=tarfile.PAX_FORMAT) as archive:
+            # Explicit directory entries let unprivileged readers unpack the layout.
+            for name in folders:
+                info = tarfile.TarInfo(name + "/")
+                info.type = tarfile.DIRTYPE
+                info.mode = 0o755
+                archive.addfile(info)
+            for name, data in headers.items():
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                archive.addfile(info, io.BytesIO(data))
+            for digest, item in sorted(graph.seen.items()):
+                name = digest[7:]
+                info = tarfile.TarInfo("blobs/sha256/" + name)
+                info.size = item["size"]
+                with (graph.root / name).open("rb") as file:
+                    archive.addfile(info, file)
+        raw.flush()
+        os.fsync(raw.fileno())
+    # Read back every archived descriptor before publishing the filename.
+    # This private archive has only the paths generated above.
+    expected = {name: (len(data), hashlib.sha256(data).hexdigest()) for name, data in headers.items()}
+    expected.update(
+        {"blobs/sha256/" + digest[7:]: (item["size"], digest[7:]) for digest, item in graph.seen.items()}
+    )
+    remaining_dirs = set(folders)
+    with tarfile.open(stage, mode="r:") as archive:
+        for member in archive:
+            if member.isdir():
+                need(member.name in remaining_dirs, "invalid staged archive directory")
+                remaining_dirs.remove(member.name)
+                continue
+            need(member.isfile() and member.name in expected, "invalid staged archive member")
+            size, digest = expected.pop(member.name)
+            need(member.size == size, "staged archive member has unexpected length")
+            sha = hashlib.sha256()
+            with archive.extractfile(member) as stream:
+                for block in iter(lambda: stream.read(1 << 20), b""):
+                    sha.update(block)
+            need(sha.hexdigest() == digest, "staged archive digest mismatch")
+    need(not expected and not remaining_dirs, "incomplete archive")
+    sha = hashlib.sha256()
+    with stage.open("rb") as file:
+        for block in iter(lambda: file.read(1 << 20), b""):
+            sha.update(block)
+    result = dict(archive_sha256=sha.hexdigest(), archive_bytes=stage.stat().st_size)
+    os.link(stage, output)
+    directory = os.open(output.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+    return result
+
+
+def audit(args, target):
+    registry = Registry(target)
+    with contextlib.ExitStack() as cleanup:
+        work = None
+        if args.cmd == "export":
+            if str(args.out) == "-" or os.path.lexists(args.out) or not args.out.parent.is_dir():
+                raise Refused("choose a new archive filename inside an existing private directory")
+            work = Path(
+                cleanup.enter_context(
+                    tempfile.TemporaryDirectory(dir=args.out.parent, prefix=".ociduet-")
+                )
+            )
+        graph = Graph(registry, args, work)
+        key = graph.load("sha256:" + args.expect_sha256)
+        manifests = sum(obj["kind"] == "manifests" for obj in graph.objects)
+        metrics = dict(manifests=manifests, blobs=len(graph.objects) - manifests, total_bytes=graph.total)
+        result = dict(schema=1, tool=TOOL, verified=True, metrics=metrics)
+        if work is not None:
+            result.update(archive_image(graph, key, args.out))
+    if args.json:
+        print(json.dumps(result, sort_keys=True))
+    else:
+        print("Verified", key, "on the standby")
+        if work is not None:
+            print("Archive SHA-256", result["archive_sha256"])
+    return 0
 
 
 def perform(args, a, b):
@@ -534,6 +655,7 @@ def perform(args, a, b):
             tool=TOOL,
             source=src.url,
             target=target,
+            standby_sha256=key[7:],
             root=key,
             metrics=metrics,
             objects=graph.objects,
@@ -549,6 +671,7 @@ def perform(args, a, b):
                 print("%d manifests and %d blobs, %d bytes" % (manifests, metrics["blobs"], graph.total))
                 for obj in missing:
                     print("add", obj["kind"], obj["digest"], obj["size"], "bytes")
+                print("Standby SHA-256", plan["standby_sha256"])
                 print("Approval", plan["approval"])
             return 0
         if args.cmd == "apply":

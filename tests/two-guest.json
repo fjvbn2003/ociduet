@@ -2,8 +2,21 @@
   "guests": 2,
   "hosts": "Rocky Linux 9.8, separate KubeVirt workers, rootless Podman",
   "image": "docker.io/library/registry@sha256:478f5cb50b0be69cec368703677c25cfc92f69b47dc35ad0d79f797f461f00d2",
-  "observed_at": "2026-12-14T18:04:39+00:00",
+  "observed_at": "2026-12-15T00:14:56+00:00",
   "result": {
+    "archive_bytes": 20480,
+    "archive_members_verified": 6,
+    "archive_sha256": "ac4b5f174c3a573941e3422b25ee3e0f720c00c589749d96291df77f8fc76bf1",
+    "audit_without_source": {
+      "metrics": {
+        "blobs": 3,
+        "manifests": 3,
+        "total_bytes": 11829
+      },
+      "schema": 1,
+      "tool": "ociduet",
+      "verified": true
+    },
     "independent_gets": 6,
     "initial": {
       "healthy": false,
@@ -23,6 +36,7 @@
       "schema": 1,
       "tool": "ociduet"
     },
+    "missing_release_rejected": true,
     "platforms": [
       "linux/amd64",
       "linux/arm64"
@@ -30,6 +44,7 @@
     "reused_previously_uploaded_layer": true,
     "reviewed_tag_moved_and_apply_refused": true,
     "root": "sha256:1a888e963a5b453b186e70ade09208e3475c1a49cacd4543a975af53152c1dd0",
+    "source_stopped": true,
     "unchanged_target_tag": true,
     "verified": {
       "healthy": true,
@@ -49,5 +64,6 @@
     },
     "verified_old_digest_after_tag_moved": true
   },
-  "source_sha256": "ef0adda9b7a63d682e5448ae89469e17ae90e299e1cefc0f5d9141b5446e92eb"
+  "source_sha256": "38e390d30995b916f6566eadef6f325b0114f397f876c3f9a026e966cf6297df",
+  "transport": "WireGuard"
 }

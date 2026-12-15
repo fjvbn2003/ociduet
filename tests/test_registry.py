@@ -2,9 +2,12 @@
 
 import base64
 import json
+import tarfile
+import tempfile
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 from runtime import command, report
 from sample import INDEX, digest, encode, graph
@@ -259,3 +262,108 @@ class Registry(unittest.TestCase):
         self.a.store["manifests/stable"] = ("application/vnd.docker.distribution.manifest.v2+json", image)
         p = self.plan()
         self.assertEqual((p["metrics"]["manifests"], p["metrics"]["blobs"]), (1, 1))
+
+    def test_audit_reads_every_standby_object_without_source_access(self):
+        self.b.store = self.objects.copy()
+        p = self.plan()
+        self.assertEqual(p["standby_sha256"], self.root[7:])
+        self.a.gets.clear()
+        self.b.gets.clear()
+        credentials = {"OCIDUET_A_USER": "ignored", "OCIDUET_B_TOKEN": "test-b"}
+        r = report("audit", p["target"], env=credentials)
+        self.assertTrue(r["verified"])
+        self.assertEqual(r["metrics"], {k: v for k, v in p["metrics"].items() if k != "missing_objects"})
+        self.assertEqual({k for k, v in self.b.gets}, {"/v2/team/demo/" + x for x in self.objects})
+        self.assertTrue(all(v == "Bearer test-b" for k, v in self.b.gets))
+        self.assertEqual(r, report("audit", self.b.url, "--expect-sha256", p["standby_sha256"]))
+        self.assertEqual(r, report("audit", self.b.url, "--expect-sha256", self.root))
+        self.assertEqual(self.a.gets, self.a.writes)
+        self.assertEqual(self.b.writes, [])
+        for name in self.objects:
+            with self.subTest(missing=name):
+                self.b.store.pop(name)
+                self.assertEqual(command("audit", p["target"], status=1), "")
+                self.b.store[name] = self.objects[name]
+
+    def test_audit_never_resolves_a_tag_or_accepts_conflicting_pins(self):
+        for target in (
+            self.b.url,
+            self.b.url + ":latest",
+            self.b.url + "@sha256:123",
+            self.b.url + "@evil",
+        ):
+            command("audit", target, status=2)
+        for target in (self.b.url + ":stable", self.b.url + "@" + self.root):
+            command("audit", target, "--expect-sha256", self.root, status=2)
+        for invalid in ("", "0" * 65, "0" * 63, "sha256:" + "a" * 63, "x" * 64):
+            command("audit", self.b.url, "--expect-sha256", invalid, status=2)
+        self.assertEqual(self.b.gets + self.b.writes, [])
+
+    def test_export_writes_a_deterministic_complete_layout_and_never_overwrites(self):
+        self.b.store = self.objects.copy()
+        with tempfile.TemporaryDirectory() as work:
+            t = Path(work)
+            first, second = t / "release.oci.tar", t / "copy.oci.tar"
+            args = ["export", self.b.url + "@" + self.root, "--out"]
+            result = report(*args, first)
+            self.assertTrue(result["verified"])
+            self.assertEqual(result["archive_sha256"], digest(first.read_bytes())[7:])
+            self.assertEqual(result["archive_bytes"], first.stat().st_size)
+            self.assertEqual(first.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(result, report(*args, second))
+            self.assertEqual(first.read_bytes(), second.read_bytes())
+            with tarfile.open(first, "r:") as archive:
+                members = archive.getmembers()
+                self.assertEqual(len(members), len(self.objects) + 4)
+                self.assertTrue(all(m.mtime == 0 for m in members))
+                self.assertEqual({m.name for m in members if m.isdir()}, {"blobs", "blobs/sha256"})
+                self.assertEqual(sum(m.isfile() for m in members), len(self.objects) + 2)
+                self.assertEqual(
+                    json.load(archive.extractfile("oci-layout")), {"imageLayoutVersion": "1.0.0"}
+                )
+                index = json.load(archive.extractfile("index.json"))
+                self.assertEqual(index["schemaVersion"], 2)
+                (root,) = index["manifests"]
+                self.assertNotIn("annotations", root)
+                self.assertEqual(root["digest"], self.root)
+                self.assertEqual(root["mediaType"], INDEX)
+                self.assertEqual(root["size"], len(self.objects["manifests/" + self.root][1]))
+                for name, (_, data) in self.objects.items():
+                    self.assertEqual(
+                        archive.extractfile("blobs/sha256/" + name.split(":")[1]).read(), data
+                    )
+            before = first.read_bytes()
+            command(*args, first, status=1)
+            link = t / "symlink"
+            link.symlink_to(t / "other")
+            command(*args, link, status=1)
+            self.assertTrue(link.is_symlink())
+            self.assertFalse((t / "other").exists())
+            self.assertEqual(first.read_bytes(), before)
+            self.assertEqual(self.a.gets + self.b.writes, [])
+
+    def test_export_failure_never_publishes_a_partial_image(self):
+        self.b.store = self.objects.copy()
+        with tempfile.TemporaryDirectory() as work:
+            target = Path(work) / "release.tar"
+            args = ["export", self.b.url, "--expect-sha256", self.root, "--out", target]
+            command(*args, "--max-objects", "5", status=1)
+            command(*args, "--max-bytes", "1024", status=1)
+            key = next(iter(self.objects))
+            media, layer = self.objects[key]
+            self.b.store[key] = media, b"x" * len(layer)
+            command(*args, status=1)
+            self.assertEqual(list(Path(work).iterdir()), [])
+
+    def test_docker_manifests_can_be_audited_but_are_never_rewritten_for_export(self):
+        media = "application/vnd.docker.distribution.manifest.list.v2+json"
+        _, data = self.objects["manifests/" + self.root]
+        changed = encode(dict(json.loads(data), mediaType=media))
+        key = digest(changed)
+        self.b.store = self.objects.copy()
+        self.b.store["manifests/" + key] = (media, changed)
+        url = self.b.url + "@" + key
+        self.assertTrue(report("audit", url)["verified"])
+        with tempfile.TemporaryDirectory() as directory:
+            command("export", url, "--out", Path(directory) / "immutable.tar", status=1)
+            self.assertEqual(list(Path(directory).iterdir()), [])

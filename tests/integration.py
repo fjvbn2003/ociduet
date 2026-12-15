@@ -1,8 +1,13 @@
 """Run against two real Distribution registries with no Docker image builds."""
 
+import contextlib
+import hashlib
 import http.client
 import json
+import tarfile
+import tempfile
 import time
+from pathlib import Path
 from urllib.parse import quote, urlsplit
 
 from runtime import command, instance, report
@@ -50,16 +55,19 @@ def seed(addr, tag, message):
     return objects, root
 
 
-def exercise(a, b):
+def wait_ready(addr):
+    for _ in range(120):
+        try:
+            registry_call(addr, "GET", "/v2/")
+            return
+        except (OSError, http.client.HTTPException):
+            time.sleep(0.25)
+    raise RuntimeError("registry startup failed")
+
+
+def exercise(a, b, *, stop_source=None):
     for addr in [a, b]:
-        for _ in range(120):
-            try:
-                registry_call(addr, "GET", "/v2/")
-                break
-            except (OSError, http.client.HTTPException):
-                time.sleep(0.25)
-        else:
-            raise RuntimeError("registry startup failed")
+        wait_ready(addr)
     before, old = seed(b, "stable", b"standby-only")
     seed(a, "stable", b"first")
     source = "http://" + a + "/team/demo"
@@ -92,7 +100,28 @@ def exercise(a, b):
     command("verify", *args, status=1)
     command("verify", source + "@" + key, dest, "--allow-http")
     registry_call(b, "GET", BASE + "manifests/" + latest, code=404)
+    if stop_source:
+        stop_source()
+    assert p["standby_sha256"] == key[7:]
+    receipt = report("audit", p["target"], "--allow-http")
+    assert receipt["verified"] and receipt["metrics"]["blobs"] == receipt["metrics"]["manifests"] == 3
+    command("audit", dest, "--expect-sha256", latest, "--allow-http", status=1)
+    with tempfile.TemporaryDirectory() as directory:
+        file = Path(directory) / "recovery.tar"
+        manifest = report("export", p["target"], "--allow-http", "--out", file)
+        assert manifest["archive_sha256"] == hashlib.sha256(file.read_bytes()).hexdigest()
+        with tarfile.open(file, "r:") as layout:
+            index = json.load(layout.extractfile("index.json"))
+            assert index["manifests"][0]["digest"] == key
+            for name, (_, body) in objects.items():
+                assert layout.extractfile("blobs/sha256/" + name.split(":")[1]).read() == body
     return dict(
+        source_stopped=bool(stop_source),
+        audit_without_source=receipt,
+        missing_release_rejected=True,
+        archive_sha256=manifest["archive_sha256"],
+        archive_bytes=manifest["archive_bytes"],
+        archive_members_verified=len(objects),
         initial=initial,
         verified=after,
         root=key,
@@ -108,5 +137,6 @@ def exercise(a, b):
 if __name__ == "__main__":
     if not __debug__:
         raise RuntimeError("do not run the drills with optimized Python")
-    with instance(OPTIONS) as a, instance(OPTIONS) as b:
-        print(json.dumps(exercise(a, b), sort_keys=True))
+    with instance(OPTIONS) as b, contextlib.ExitStack() as source:
+        a = source.enter_context(instance(OPTIONS))
+        print(json.dumps(exercise(a, b, stop_source=source.close), sort_keys=True))

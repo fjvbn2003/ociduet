@@ -1,7 +1,7 @@
 PYTHON ?= python3
 TOOL := bin/ociduet
 
-.PHONY: lint test integration check
+.PHONY: lint test integration check offline-reader
 
 lint:
 	$(PYTHON) -m py_compile $(TOOL) tests/*.py
@@ -13,5 +13,8 @@ test:
 
 integration:
 	$(PYTHON) tests/integration.py
+
+offline-reader:
+	$(PYTHON) tests/offline.py
 
 check: lint test integration
