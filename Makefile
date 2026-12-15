@@ -1,7 +1,7 @@
 PYTHON ?= python3
 TOOL := bin/ociduet
 
-.PHONY: lint test integration check offline-reader
+.PHONY: lint test integration check offline-reader compare
 
 lint:
 	$(PYTHON) -m py_compile $(TOOL) tests/*.py
@@ -16,5 +16,8 @@ integration:
 
 offline-reader:
 	$(PYTHON) tests/offline.py
+
+compare:
+	$(PYTHON) tests/compare_skopeo.py
 
 check: lint test integration

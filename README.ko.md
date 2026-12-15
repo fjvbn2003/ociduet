@@ -11,6 +11,29 @@
 Linux 또는 macOS에서 Python 3.9 이상과 [실행 파일 하나](bin/ociduet)로 동작합니다.
 상주 프로세스나 Docker 소켓이 필요하지 않습니다.
 
+## 양쪽 모두 다이제스트를 고정하고 있나요?
+
+[Skopeo](https://github.com/containers/skopeo/blob/main/docs/skopeo-copy.1.md)도
+원본과 대상을 모두 다이제스트로 지정하면 검토한 이미지를 복사하며 B의 기존 태그를
+그대로 둘 수 있습니다. 이 절차로 충분한 팀도 있습니다. ociduet은 적용 전 태그
+이동 확인과 계획 승인, B 단독 검증과 내보내기를 지원합니다.
+
+독립된 레지스트리 두 대를 비교마다 새로 만들고 원본 태그를 검토 후 이동했습니다.
+Skopeo 1.13.3에는 두 경우 모두 `copy --all --preserve-digests`를 썼습니다.
+두 플랫폼용 이미지의 전체 객체 6개와 마지막 태그를 GET으로 대조했습니다.
+
+| 태그 이동 후 동작 | B로 복사한 이미지 | B의 기존 stable 태그 |
+| --- | --- | --- |
+| Skopeo 양쪽 `:stable` | 새 이미지 | 교체 |
+| Skopeo 양쪽 `@sha256:…` | 원래 검토한 이미지 | 유지 |
+| ociduet 기존 승인값 | 인덱스 복사 전 거절 | 유지 |
+| ociduet 원래 다이제스트로 재승인 | 원래 검토한 이미지 | 유지 |
+
+Skopeo와 Docker 또는 Podman이 있는 Linux 시험 장비에서 `make compare`를
+실행합니다. 임시 로컬 포트와 합성 이미지만 사용하며 시스템 이미지 정책은 그대로
+적용됩니다. 태그 없는 매니페스트의 보관 기간과 서명, 참조 아티팩트는 따로 확인하세요.
+[시험 코드](tests/compare_skopeo.py) · [실측 자료](tests/skopeo.json).
+
 ## 실제 레지스트리 두 대로 체험하기
 
 ```sh

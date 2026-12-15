@@ -21,6 +21,32 @@ No daemon or Docker socket required. Copy [bin/ociduet](bin/ociduet) to a
 trusted Linux or macOS machine with Python 3.9+. Use two different registry
 endpoints. The command never pushes or deletes a tag.
 
+## Do you already pin both references?
+
+[Skopeo](https://github.com/containers/skopeo/blob/main/docs/skopeo-copy.1.md)
+can copy the reviewed image **and** leave the destination tag alone when
+you set both references by digest. This may cover your needs. ociduet adds
+a reviewable plan, a check for moved tags before applying, and a standby
+audit and export by digest.
+
+In three fresh registry pairs, we inspected the source tag, moved it, then
+copied with Skopeo 1.13.3 or ociduet. Each release was a two-platform image
+index. Both Skopeo cases used `copy --all --preserve-digests`. Independent
+GETs checked all six objects byte for byte and the final destination tag.
+
+| Copy after the tag moved | Image on B | B's previous stable tag |
+| --- | --- | --- |
+| Skopeo, `:stable` on both sides | New image | Replaced |
+| Skopeo, `@sha256:…` on both sides | Originally reviewed image | Preserved |
+| ociduet, stale plan | Refused before copying the index | Preserved |
+| ociduet, new plan for the original digest | Originally reviewed image | Preserved |
+
+Run `make compare` on a disposable Linux host with Docker or Podman and
+Skopeo. The registries accept HTTP on temporary loopback ports and use
+synthetic data. System image policy still applies. Check your registry's
+retention of untagged manifests. Signatures and referrers require a separate test.
+[Source](tests/compare_skopeo.py) · [Observed versions and results](tests/skopeo.json).
+
 ## Try it with two disposable registries
 
 ```sh

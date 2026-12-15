@@ -1,0 +1,36 @@
+{
+  "date_utc": "2026-12-15",
+  "observed": {
+    "Ubuntu-amd64": {
+      "image": "docker.io/library/registry@sha256:478f5cb50b0be69cec368703677c25cfc92f69b47dc35ad0d79f797f461f00d2",
+      "results": {
+        "digest": {
+          "copied_reviewed_digest": true,
+          "target_tag_unchanged": true,
+          "verified_objects": 6
+        },
+        "duet": {
+          "copied_reviewed_digest": true,
+          "target_tag_unchanged": true,
+          "verified_objects": 6
+        },
+        "tag": {
+          "copied_reviewed_digest": false,
+          "target_tag_unchanged": false,
+          "verified_objects": 6
+        }
+      },
+      "schema": 1,
+      "skopeo": "skopeo version 1.13.3",
+      "stale_plan_refused": true
+    }
+  },
+  "schema": 1,
+  "sha256": {
+    "bin/ociduet": "38e390d30995b916f6566eadef6f325b0114f397f876c3f9a026e966cf6297df",
+    "tests/compare_skopeo.py": "010529b224607095141ff7c7bf989b0a0785d8122d5fd6c87c58a7ea286f2b2c",
+    "tests/integration.py": "1b8eba3050657884539ebca3c436cfa2dd05c604ab3e0afc814a792d784058aa",
+    "tests/runtime.py": "eb1647b0e2d8e3de55e7518579d00456f27c5181342ea7e78e29dbc889beb81b",
+    "tests/sample.py": "9249fc73f5226f4ee859c4d0bdc4839ce028f683df30f8c6d1e494fcb48708da"
+  }
+}

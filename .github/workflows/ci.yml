@@ -30,3 +30,11 @@ jobs:
         with:
           persist-credentials: false
       - run: make integration
+      - name: Install skopeo for the independent comparison
+        run: |
+          if ! command -v skopeo >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends skopeo
+          fi
+          skopeo --version
+      - run: make offline-reader compare
