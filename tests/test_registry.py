@@ -51,22 +51,23 @@ class MockRegistry(BaseHTTPRequestHandler):
         self.send_error(400)
 
 
-class Registry(unittest.TestCase):
-    def start(self):
-        r = ThreadingHTTPServer(("127.0.0.1", 0), MockRegistry)
-        r.store = {}
-        r.gets = []
-        r.writes = []
-        r.header = r.redirect = None
-        r.upload = "/v2/team/demo/blobs/uploads/test-id"
-        r.url = "http://127.0.0.1:%s/team/demo" % r.server_port
-        self.addCleanup(r.server_close)
-        self.addCleanup(r.shutdown)
-        threading.Thread(target=r.serve_forever, args=(0.01,), daemon=True).start()
-        return r
+def start_peer(on_cleanup):
+    r = ThreadingHTTPServer(("127.0.0.1", 0), MockRegistry)
+    r.store = {}
+    r.gets = []
+    r.writes = []
+    r.header = r.redirect = None
+    r.upload = "/v2/team/demo/blobs/uploads/test-id"
+    r.url = "http://127.0.0.1:%s/team/demo" % r.server_port
+    on_cleanup(r.server_close)
+    threading.Thread(target=r.serve_forever, args=(0.01,), daemon=True).start()
+    on_cleanup(r.shutdown)
+    return r
 
+
+class Registry(unittest.TestCase):
     def setUp(self):
-        self.a, self.b = self.start(), self.start()
+        self.a, self.b = start_peer(self.addCleanup), start_peer(self.addCleanup)
         self.objects, self.root = graph()
         self.a.store = self.objects.copy()
         self.a.store["manifests/stable"] = self.objects["manifests/" + self.root]

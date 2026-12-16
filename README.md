@@ -1,12 +1,38 @@
 # ociduet
 
-[한국어](README.ko.md) · [Interactive drill](https://fjvbn2003.github.io/duet-lab/tools.html?tool=ociduet) · [CI](https://github.com/fjvbn2003/ociduet/actions/workflows/ci.yml) · [Two-VM trial](tests/two-guest.json) · [Contributing](CONTRIBUTING.md) · [Branch policy](BRANCHING.md) · [Security](SECURITY.md)
+[한국어](README.ko.md) · [Try locally](#move-a-tag-after-review) · [Interactive drill](https://fjvbn2003.github.io/duet-lab/tools.html?tool=ociduet) · [Wiki](https://github.com/fjvbn2003/ociduet/wiki) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [CI](https://github.com/fjvbn2003/ociduet/actions/workflows/ci.yml)
 
 **Keep a verified, digest-addressed copy of a release on a second OCI registry.**
 
 A tag moves between review and deployment. Someone interrupts a copy after
 the first layer. A standby already has its own `stable` tag. In each case,
 inspect the complete image graph and make an explicit decision before writing.
+
+Use [bin/ociduet](bin/ociduet) on Linux or macOS with Python 3.9+. It needs
+no daemon or Docker socket. For a real transfer, use two distinct registries.
+The command never pushes or deletes a tag.
+
+## Move a tag after review
+
+On `main`, choose **Code → Download ZIP** and open the extracted `ociduet-main` directory. From a clone, use the root of the same branch.
+
+Use the real client and two temporary loopback registry fixtures. The second check starts with the original release already on B. No container or account is needed.
+
+```sh
+python3 -B tests/demo.py
+```
+
+Expected output
+
+```text
+Local OCI fixtures. Reviewed stable with 6 objects missing on B.
+The tag moved. Old approval refused, 0 write requests to B.
+With the old release preloaded on B, the original digest verified all 6 objects.
+```
+
+Review the new digest before copying. The last line checks preloaded content. Use `make integration` below to exercise a live upload.
+
+The digest identifies the reviewed index and the objects it references.
 
 ```text
 A  team/app:stable  ──►  image index  ──►  amd64 image ─┐
@@ -17,9 +43,7 @@ A  team/app:stable  ──►  image index  ──►  amd64 image ─┐
 B  team/app@sha256:…  ◄────  write missing blobs, images, then the index
 ```
 
-No daemon or Docker socket required. Copy [bin/ociduet](bin/ociduet) to a
-trusted Linux or macOS machine with Python 3.9+. Use two different registry
-endpoints. The command never pushes or deletes a tag.
+[See the experiment and alternatives](https://fjvbn2003.github.io/duet-lab/cases/ociduet.html) · [Two-VM trial](tests/two-guest.json)
 
 ## Do you already pin both references?
 
@@ -182,3 +206,7 @@ the application is safe to run.
 Before a cutover, isolate old writers, verify the pinned release on B
 and test it in isolation. Only an operator may change deployment references.
 No automatic promotion or traffic redirection occurs.
+
+Use `main` for the local example. The [pre-release kit](https://github.com/fjvbn2003/duet-lab/releases/tag/v0.1.0-rc.1) contains an earlier snapshot with its own instructions.
+
+[Install and roll back](https://github.com/fjvbn2003/duet-lab/blob/main/docs/deployment.md) · [Report a problem or share a trial](https://github.com/fjvbn2003/ociduet/issues/new/choose) · [Branch policy](BRANCHING.md) · [Security](SECURITY.md)

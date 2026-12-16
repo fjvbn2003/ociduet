@@ -1,15 +1,37 @@
 # ociduet
 
-[English](README.md) · [실패·복구 데모](https://fjvbn2003.github.io/duet-lab/tools.html?tool=ociduet&lang=ko) · [CI](https://github.com/fjvbn2003/ociduet/actions/workflows/ci.yml) · [두 VM 실측](tests/two-guest.json) · [기여 방법](CONTRIBUTING.ko.md) · [브랜치 정책](BRANCHING.md) · [보안](SECURITY.md)
+[English](README.md) · [로컬 실습](#검토가-끝난-뒤-태그-바꾸기) · [실패·복구 데모](https://fjvbn2003.github.io/duet-lab/tools.html?tool=ociduet&lang=ko) · [Wiki](https://github.com/fjvbn2003/ociduet/wiki) · [기여 방법](CONTRIBUTING.ko.md) · [보안 제보](SECURITY.md) · [CI](https://github.com/fjvbn2003/ociduet/actions/workflows/ci.yml)
 
-**운영 레지스트리의 이미지 한 개를 두 번째 OCI 레지스트리에 복사하고, 모든 구성 요소를 SHA-256으로 검증합니다.**
+**원본 레지스트리의 이미지 한 개를 두 번째 OCI 레지스트리에 복사하고, 모든 구성 요소를 SHA-256으로 검증합니다.**
 
-검토한 `stable` 태그가 배포 직전에 바뀌거나 전송이 중간에 끊겨도,
-검토한 내용과 현재 상태를 대조한 뒤 누락된 객체만 추가합니다.
+검토한 `stable` 태그가 바뀌면 이전 승인을 거부합니다.
+전송이 중단됐을 때는 새 계획을 검토한 뒤 빠진 객체만 추가합니다.
 대상의 기존 태그는 그대로 둡니다. 결과물은 `저장소@sha256:…` 형식입니다.
 
 Linux 또는 macOS에서 Python 3.9 이상과 [실행 파일 하나](bin/ociduet)로 동작합니다.
 상주 프로세스나 Docker 소켓이 필요하지 않습니다.
+
+## 검토가 끝난 뒤 태그 바꾸기
+
+이 저장소의 `main`에서 **Code → Download ZIP**을 선택하세요. 압축을 풀고 `ociduet-main` 폴더에서 실행합니다. 이미 복제했다면 같은 브랜치의 최상위 폴더를 사용하세요.
+
+임시 로컬 레지스트리 모의 서버 두 대와 실제 클라이언트를 사용합니다. 두 번째 검사에서는 B에 이전 버전을 미리 넣어 둡니다. 컨테이너나 실제 계정은 필요 없습니다.
+
+```sh
+python3 -B tests/demo.py --lang ko
+```
+
+예상 출력
+
+```text
+로컬 OCI 모의 서버에서 stable 태그를 검토했습니다. B에 없는 객체 6개.
+태그가 바뀌어 이전 승인을 거부했습니다. B에 쓰기 요청 0건.
+이전 버전이 있는 B를 가정하고 원래 해시로 객체 6개를 검증했습니다.
+```
+
+새 해시를 검토한 뒤 복사하세요. 마지막 줄은 미리 넣은 파일을 읽은 결과입니다. 실제 업로드 시험은 아래 `make integration`을 사용합니다.
+
+[실험 결과와 다른 방식 비교](https://fjvbn2003.github.io/duet-lab/cases/ko/ociduet.html) · [두 VM 실측](tests/two-guest.json)
 
 ## 양쪽 모두 다이제스트를 고정하고 있나요?
 
@@ -140,3 +162,7 @@ SHA-256 [OCI 이미지](https://github.com/opencontainers/image-spec/blob/main/m
 
 전환 전에는 기존 쓰기 경로를 차단하고 B에서 고정한 다이제스트를 검증한 뒤 격리 환경에서 시험합니다.
 운영자가 확인한 후에만 배포 참조를 바꾸세요. 자동 승격이나 자동 트래픽 전환은 없습니다.
+
+위 실습은 `main` 기준입니다. [사전 릴리스 묶음](https://github.com/fjvbn2003/duet-lab/releases/tag/v0.1.0-rc.1)은 별도 안내가 포함된 이전 버전입니다.
+
+[설치와 롤백](https://github.com/fjvbn2003/duet-lab/blob/main/docs/deployment.ko.md) · [문제 제보와 시험 결과 공유](https://github.com/fjvbn2003/ociduet/issues/new/choose) · [브랜치 정책](BRANCHING.md) · [보안](SECURITY.md)

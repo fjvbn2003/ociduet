@@ -21,6 +21,8 @@
 make lint test
 ```
 
+`tests/test_demo.py`에서 빈 홈 디렉터리로 실습을 실행하고 [한국어](README.ko.md)와 [영어](README.md) 안내의 출력과 대조합니다. 동작이 달라졌다면 `python3 -B tests/demo.py`와 `python3 -B tests/demo.py --lang ko`를 각각 실행하고 결과와 이유를 두 문서에 함께 반영하세요. 실제 주소나 인증 정보는 예제에 넣지 마세요.
+
 ## 최소 통합 검사
 
 테스트 전용 호스트와 계정을 사용하세요. 테스트에서 예약된 이름의 컨테이너,

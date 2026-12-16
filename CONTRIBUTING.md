@@ -23,6 +23,11 @@ translation or a brief account of a restore drill. Test a truncated blob or a ne
 make lint test
 ```
 
+`tests/test_demo.py` runs the local example with an empty home directory and
+checks what readers see in [English](README.md) and [Korean](README.ko.md).
+If behavior changes, run `python3 -B tests/demo.py` and `python3 -B tests/demo.py --lang ko`.
+Explain the new result in both guides. Keep real addresses and credentials out of examples.
+
 ### Small live test
 
 Use a clean test account and a separate host. Integration scripts can
