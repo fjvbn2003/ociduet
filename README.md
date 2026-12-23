@@ -207,6 +207,8 @@ Before a cutover, isolate old writers, verify the pinned release on B
 and test it in isolation. Only an operator may change deployment references.
 No automatic promotion or traffic redirection occurs.
 
-Use `main` for the local example. The [pre-release kit](https://github.com/fjvbn2003/duet-lab/releases/tag/v0.1.0-rc.1) contains an earlier snapshot with its own instructions.
+Use `main` for the local example. The [v0.1.0-rc.2 offline kit](https://github.com/fjvbn2003/duet-lab/releases/tag/v0.1.0-rc.2) ships this client with its own instructions.
 
-[Install and roll back](https://github.com/fjvbn2003/duet-lab/blob/main/docs/deployment.md) · [Report a problem or share a trial](https://github.com/fjvbn2003/ociduet/issues/new/choose) · [Branch policy](BRANCHING.md) · [Security](SECURITY.md)
+Two-node tools in the same series: [pgduet](https://github.com/fjvbn2003/pgduet) (PostgreSQL) · [mariaduet](https://github.com/fjvbn2003/mariaduet) (MariaDB) · [valkeyduet](https://github.com/fjvbn2003/valkeyduet) (Valkey) · [clickduet](https://github.com/fjvbn2003/clickduet) (ClickHouse) · [etcdduet](https://github.com/fjvbn2003/etcdduet) (etcd) · [weedduet](https://github.com/fjvbn2003/weedduet) (SeaweedFS) · [sqliteduet](https://github.com/fjvbn2003/sqliteduet) (SQLite) · [couchduet](https://github.com/fjvbn2003/couchduet) (CouchDB) · [natsduet](https://github.com/fjvbn2003/natsduet) (NATS JetStream) · [s3duet](https://github.com/fjvbn2003/s3duet) (S3) · [gitduet](https://github.com/fjvbn2003/gitduet) (Git). [Duet Lab](https://github.com/fjvbn2003/duet-lab) compares them and ships the offline kit.
+
+[Install and roll back](https://github.com/fjvbn2003/duet-lab/blob/main/docs/deployment.md) · [Report a problem or share a trial](https://github.com/fjvbn2003/ociduet/issues/new/choose) · [Branch policy](BRANCHING.md) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md)
