@@ -11,7 +11,7 @@ from pathlib import Path
 from urllib.parse import quote, urlsplit
 
 from runtime import command, instance, report
-from sample import INDEX, MANIFEST, graph
+from sample import INDEX, MANIFEST, attest, graph
 
 BASE = "/v2/team/demo/"
 OPTIONS = ["-e", "REGISTRY_HTTP_RELATIVEURLS=true"]
@@ -42,8 +42,11 @@ def seed_blob(addr, name, data):
     registry_call(addr, "PUT", path, data, code=201)
 
 
-def seed(addr, tag, message):
+def seed(addr, tag, message, attested=False):
     objects, root = graph(message)
+    if attested:
+        # Cover both forms, the image form and the later artifact form.
+        objects, root = attest(*attest(objects, root), artifact=True)
     for name, (media, data) in objects.items():
         if name.startswith("blobs/"):
             seed_blob(addr, name, data)
@@ -100,6 +103,13 @@ def exercise(a, b, *, stop_source=None):
     command("verify", *args, status=1)
     command("verify", source + "@" + key, dest, "--allow-http")
     registry_call(b, "GET", BASE + "manifests/" + latest, code=404)
+    attested, top = seed(a, "attested", b"fourth", attested=True)
+    copy = [source + ":attested", dest, "--allow-http"]
+    reviewed = report("plan", *copy)
+    assert reviewed["root"] == top and len(reviewed["missing"]) == len(attested) == 11
+    command("apply", *copy, "--approve", reviewed["approval"])
+    for name, (_, data) in attested.items():
+        assert registry_call(b, "GET", BASE + name)[0] == data
     if stop_source:
         stop_source()
     assert p["standby_sha256"] == key[7:]
@@ -115,6 +125,11 @@ def exercise(a, b, *, stop_source=None):
             assert index["manifests"][0]["digest"] == key
             for name, (_, body) in objects.items():
                 assert layout.extractfile("blobs/sha256/" + name.split(":")[1]).read() == body
+        file = Path(directory) / "attested.tar"
+        report("export", reviewed["target"], "--allow-http", "--out", file)
+        with tarfile.open(file, "r:") as layout:
+            for name, (_, body) in attested.items():
+                assert layout.extractfile("blobs/sha256/" + name.split(":")[1]).read() == body
     return dict(
         source_stopped=bool(stop_source),
         audit_without_source=receipt,
@@ -128,6 +143,7 @@ def exercise(a, b, *, stop_source=None):
         unchanged_target_tag=True,
         reviewed_tag_moved_and_apply_refused=True,
         independent_gets=len(objects),
+        attested_index_objects_verified=len(attested),
         reused_previously_uploaded_layer=True,
         verified_old_digest_after_tag_moved=True,
         platforms=["linux/amd64", "linux/arm64"],

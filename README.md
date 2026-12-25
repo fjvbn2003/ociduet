@@ -171,7 +171,7 @@ bin/ociduet export "$pinned" --out release.oci.tar --json
 Both commands read every reachable descriptor and payload by digest. No tag,
 A address, A credentials or write permission on B is needed. An audit covers
 this graph only. It cannot detect newer releases. Export requires OCI media
-types throughout. It writes an untagged [OCI image layout](https://github.com/opencontainers/image-spec/blob/v1.1.1/image-layout.md)
+types throughout, apart from the attestation content described below. It writes an untagged [OCI image layout](https://github.com/opencontainers/image-spec/blob/v1.1.1/image-layout.md)
 in a reproducible tar file, without unpacking any layers. Budget twice the
 image size plus tar overhead for staging. The command rechecks the archive
 before publishing it with mode `0600` and refuses to replace an existing path.
@@ -197,9 +197,13 @@ The fixture tests data recovery only. It does not start application code.
 Supports SHA-256 [OCI image manifests and indexes](https://github.com/opencontainers/image-spec/blob/main/manifest.md)
 and common Docker schema 2 images over the
 [Distribution API](https://github.com/opencontainers/distribution-spec/blob/main/spec.md).
-External layers, embedded data and manifests with a subject or artifact type
-are rejected. Reverse referrers, signatures, provenance, attestations, ACLs
-and other tags are outside this copy. Verify release signatures separately.
+Provenance and SBOM attestations that BuildKit lists inside the image index are
+copied and exported as opaque blobs, in the older image form and in the artifact
+form that BuildKit 0.32 made the default. Their contents are not checked.
+External layers, embedded data and any other manifest with a subject or artifact
+type are rejected. One such entry in an index stops the whole image. Attestations
+attached only as referrers, signatures, ACLs and other tags are outside this copy.
+Verify release signatures separately.
 A matching digest alone cannot establish who built the image or whether
 the application is safe to run.
 

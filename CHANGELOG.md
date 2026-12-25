@@ -7,6 +7,14 @@ While the version is 0.x, any release may change commands, options or output.
 
 ## [Unreleased]
 
+- Copy, verify and export image indexes that contain BuildKit attestation
+  manifests, with their `application/vnd.in-toto+json` layers as opaque blobs.
+  Both the image form and the artifact form, the default since BuildKit 0.32,
+  are accepted. Other artifacts and referrers are still refused.
+  Such images, for example `python:3.12-alpine` on Docker Hub, used to be refused.
+  Digests, approvals and exports of other images are unchanged.
+- Name the media type when a descriptor is refused as unsupported. The old
+  message, `invalid descriptor type or size`, read like corruption.
 - `tests/demo.py` runs a short local example with synthetic data, in English
   or Korean. The offline tests check its command and output against both READMEs.
 - `make compare` runs approved transfers beside Skopeo tag and digest copies.

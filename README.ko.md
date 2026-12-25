@@ -132,7 +132,7 @@ bin/ociduet export "$pinned" --out release.oci.tar --json
 
 두 명령 모두 B 읽기 권한만으로 고정한 이미지와 하위 구성 요소를 전부 읽어 검증합니다.
 A 주소나 인증 정보는 사용하지 않습니다. 기록 이후 새 릴리스가 있었는지는 판별할 수 없습니다.
-`export`는 전체가 OCI 미디어 형식일 때만 [OCI 이미지 레이아웃](https://github.com/opencontainers/image-spec/blob/v1.1.1/image-layout.md)을
+`export`는 아래에서 설명하는 증명을 빼고 전체가 OCI 미디어 형식일 때만 [OCI 이미지 레이아웃](https://github.com/opencontainers/image-spec/blob/v1.1.1/image-layout.md)을
 태그 없는 tar 파일로 만듭니다. 레이어를 풀거나 실행하지 않습니다. 하드 링크를 지원하는
 비공개 디렉터리에 이미지 크기의 두 배와 tar 부가 정보만큼 여유 공간을 확보하세요.
 저장된 내용을 다시 검증한 후 권한 `0600`으로 공개하며 기존 경로는 덮어쓰지 않습니다.
@@ -156,8 +156,12 @@ Skopeo와 컨테이너 런타임이 있으면 `make offline-reader`로 [복구 �
 
 SHA-256 [OCI 이미지](https://github.com/opencontainers/image-spec/blob/main/manifest.md)와
 일반적인 Docker 스키마 2 이미지를 [Distribution API](https://github.com/opencontainers/distribution-spec/blob/main/spec.md)로
-전송합니다. 외부 레이어, 내장 데이터, subject 또는 artifactType이 있는 매니페스트는 거부합니다.
-역방향 참조, 서명, 빌드 출처, 증명, 접근 정책과 다른 태그는 복사하지 않습니다.
+전송합니다. BuildKit이 이미지 인덱스 안에 넣는 빌드 출처와 SBOM 증명은 내용을 해석하지 않고
+그대로 복사하고 내보냅니다. 이전 이미지 형식과 BuildKit 0.32부터 기본값인 아티팩트 형식을 모두
+지원합니다. 증명 내용은 검증하지 않습니다.
+외부 레이어, 내장 데이터, 그 밖에 subject 또는 artifactType이 있는 매니페스트는 거부합니다.
+인덱스에 이런 항목이 하나라도 있으면 이미지 전체를 거부합니다.
+역방향 참조로만 붙은 증명, 서명, 접근 정책과 다른 태그는 복사하지 않습니다.
 배포 서명과 실행 안전성은 별도로 확인하세요.
 
 전환 전에는 기존 쓰기 경로를 차단하고 B에서 고정한 다이제스트를 검증한 뒤 격리 환경에서 시험합니다.

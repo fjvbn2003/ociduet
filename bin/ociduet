@@ -281,6 +281,16 @@ LAYERS = (
     "application/vnd.oci.image.layer.v1.tar+zstd",
     "application/vnd.docker.image.rootfs.diff.tar.gzip",
 )
+# BuildKit stores provenance and SBOM statements as layers of an image that the
+# index lists next to the real platforms. Copy them as opaque blobs. Since 0.32
+# it writes that image as an artifact with a subject and this empty config.
+STATEMENT = "application/vnd.in-toto+json"
+ATTESTATION = "application/vnd.docker.attestation.manifest.v1+json"
+EMPTY = dict(
+    mediaType="application/vnd.oci.empty.v1+json",
+    digest="sha256:" + hashlib.sha256(b"{}").hexdigest(),
+    size=2,
+)
 ACCEPT = {"Accept": ", ".join(INDEXES + MANIFESTS)}
 SHA = r"sha256:[a-f0-9]{64}"
 TAG = r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}"
@@ -457,7 +467,8 @@ class Graph:
         )
         key, size, media = desc.get("digest"), desc.get("size"), desc.get("mediaType")
         need(isinstance(key, str) and re.fullmatch(SHA, key), "expected a sha256 descriptor")
-        need(type(size) is int and size >= 0 and media in allowed, "invalid descriptor type or size")
+        need(type(size) is int and size >= 0, "invalid descriptor size")
+        need(media in allowed, "unsupported media type " + json.dumps(media)[:160])
         kind = "manifests" if media in INDEXES + MANIFESTS else "blobs"
         obj = self.register(kind, key, media, size)
         if not obj:
@@ -474,6 +485,17 @@ class Graph:
             need(media == actual and size == len(data), "child manifest differs from its descriptor")
             self.expand(obj, data, depth)
 
+    def attestation(self, doc):
+        # Accept only a statement about an image this graph already holds, so
+        # that no other referrer is copied and no subject is left behind.
+        subject = doc.get("subject")
+        return (
+            doc.get("artifactType") == ATTESTATION
+            and isinstance(subject, dict)
+            and dict(subject, kind="manifests") in self.seen.values()
+            and doc.get("config") in (EMPTY, dict(EMPTY, data="e30="))
+        )
+
     def expand(self, obj, data, depth):
         need(depth <= 8, "index nesting too deep")
         media = obj["mediaType"]
@@ -484,8 +506,10 @@ class Graph:
             and doc.get("mediaType", media) == media,
             "unsupported schema or media type",
         )
+        attested = media in MANIFESTS and self.attestation(doc)
         need(
-            "subject" not in doc and "artifactType" not in doc, "referrers and artifacts are unsupported"
+            attested or ("subject" not in doc and "artifactType" not in doc),
+            "referrers and artifacts are unsupported",
         )
         if media in INDEXES:
             entries = doc.get("manifests")
@@ -498,9 +522,12 @@ class Graph:
         else:
             layers = doc.get("layers")
             need(isinstance(layers, list) and "manifests" not in doc, "invalid image layers")
-            self.descriptor(doc.get("config"), CONFIGS, depth)
+            if attested:
+                self.descriptor(EMPTY, (EMPTY["mediaType"],), depth)
+            else:
+                self.descriptor(doc.get("config"), CONFIGS, depth)
             for desc in layers:
-                self.descriptor(desc, LAYERS, depth)
+                self.descriptor(desc, (STATEMENT,) if attested else LAYERS + (STATEMENT,), depth)
         if self.root:
             (self.root / obj["digest"][7:]).write_bytes(data)
         self.objects.append(obj)
@@ -514,7 +541,11 @@ class Graph:
 def archive_image(graph, key, output):
     """Write a deterministic OCI image layout. Never unpack an image layer."""
     need(
-        all(obj["mediaType"].startswith("application/vnd.oci.image.") for obj in graph.objects),
+        all(
+            obj["mediaType"].startswith("application/vnd.oci.image.")
+            or obj["mediaType"] in (STATEMENT, EMPTY["mediaType"])
+            for obj in graph.objects
+        ),
         "export requires OCI media types throughout. The registry copy is unchanged",
     )
     root = graph.seen[key]

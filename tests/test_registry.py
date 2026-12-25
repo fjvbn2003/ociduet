@@ -10,7 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from runtime import command, report
-from sample import INDEX, digest, encode, graph
+from sample import INDEX, attest, digest, encode, graph
 
 
 class MockRegistry(BaseHTTPRequestHandler):
@@ -253,6 +253,75 @@ class Registry(unittest.TestCase):
         self.a.store["manifests/stable"] = (INDEX, encode(doc))
         command("plan", *self.args, status=1)
         self.assertEqual(self.b.writes, [])
+
+    def attested(self, **options):
+        objects, root = attest(self.objects, self.root, **options)
+        self.a.store = dict(objects)
+        self.a.store["manifests/stable"] = objects["manifests/" + root]
+        return objects, root
+
+    def test_index_with_build_attestations_is_copied_whole_and_exported(self):
+        for artifact in (False, True):
+            with self.subTest(artifact=artifact):
+                objects, root = self.attested(artifact=artifact)
+                self.b.store = {}
+                p = self.plan()
+                self.assertEqual(p["root"], root)
+                self.assertEqual((p["metrics"]["manifests"], p["metrics"]["blobs"]), (4, 5))
+                self.b.store = dict(objects)
+                command("verify", *self.args)
+                self.assertTrue(report("audit", p["target"])["verified"])
+                with tempfile.TemporaryDirectory() as work:
+                    out = Path(work) / "release.tar"
+                    report("export", p["target"], "--out", out)
+                    with tarfile.open(out, "r:") as archive:
+                        for name, (_, data) in objects.items():
+                            stored = archive.extractfile("blobs/sha256/" + name.split(":")[1]).read()
+                            self.assertEqual(stored, data)
+
+    def test_only_an_attestation_of_a_listed_image_is_accepted_as_an_artifact(self):
+        elsewhere = dict(mediaType=INDEX, digest="sha256:" + "0" * 64, size=5)
+        for change in (
+            dict(artifactType="application/vnd.example.signature.v1"),
+            dict(subject=elsewhere),
+            dict(subject=["list"]),
+            dict(subject=None),
+            dict(config=dict(mediaType="application/vnd.oci.empty.v1+json", digest="x", size=2)),
+            dict(layers=[json.loads(self.objects["manifests/" + self.root][1])["manifests"][0]]),
+        ):
+            objects, root = self.attested(artifact=True)
+            index = json.loads(objects["manifests/" + root][1])
+            entry = index["manifests"][-1]
+            media, data = objects["manifests/" + entry["digest"]]
+            data = encode(dict(json.loads(data), **change))
+            entry.update(digest=digest(data), size=len(data))
+            self.a.store["manifests/" + digest(data)] = (media, data)
+            self.a.store["manifests/stable"] = (INDEX, encode(index))
+            with self.subTest(change=change):
+                with self.assertRaisesRegex(RuntimeError, "are unsupported|unsupported media type"):
+                    self.plan()
+        # On its own, an attestation would leave its subject behind.
+        objects, root = self.attested(artifact=True)
+        entry = json.loads(objects["manifests/" + root][1])["manifests"][-1]
+        self.a.store["manifests/stable"] = objects["manifests/" + entry["digest"]]
+        with self.assertRaisesRegex(RuntimeError, "referrers and artifacts are unsupported"):
+            self.plan()
+
+    def test_unsupported_media_type_is_named_in_the_error(self):
+        for media, shown in (
+            ("application/vnd.example.model.v1", '"application/vnd.example.model.v1"'),
+            ("bad\x1b[31m\nname" + "x" * 500, r'"bad\u001b[31m\nname'),
+            (["list"], '["list"]'),
+        ):
+            doc = json.loads(self.objects["manifests/" + self.root][1])
+            doc["manifests"][0]["mediaType"] = media
+            self.a.store["manifests/stable"] = (INDEX, encode(doc))
+            with self.subTest(media=media):
+                with self.assertRaisesRegex(RuntimeError, "unsupported media type") as failure:
+                    self.plan()
+                self.assertIn(shown, str(failure.exception))
+                self.assertNotIn("\x1b", str(failure.exception))
+                self.assertLess(len(str(failure.exception)), 350)
 
     def test_docker_schema_two_image_with_untyped_manifest_body(self):
         config = "application/vnd.docker.container.image.v1+json"
