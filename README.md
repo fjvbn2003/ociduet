@@ -200,6 +200,11 @@ Skopeo 1.13.3 and on Rocky Linux with Skopeo 1.22.2.
 Podman 4.9.3 also loaded the host image without assigning a local tag.
 The fixture tests data recovery only. It does not start application code.
 
+With A stopped, the [Ubuntu run](tests/ubuntu/two-guest.json) read three
+manifests and three blobs back from B. They occupied 11,829 bytes. The exported
+tar was 20,480 bytes including the index and padding. To check the release,
+we opened the tar and compared each of those six objects byte for byte.
+
 ## Recovery boundary
 
 Supports SHA-256 [OCI image manifests and indexes](https://github.com/opencontainers/image-spec/blob/main/manifest.md)
@@ -219,7 +224,7 @@ Before a cutover, isolate old writers, verify the pinned release on B
 and test it in isolation. Only an operator may change deployment references.
 No automatic promotion or traffic redirection occurs.
 
-Use `main` for the local example. The [v0.1.0-rc.2 offline kit](https://github.com/fjvbn2003/duet-lab/releases/tag/v0.1.0-rc.2) ships this client with its own instructions.
+Use `main` for the local example. The [v0.1.0-rc.2 offline kit](https://github.com/fjvbn2003/duet-lab/releases/tag/v0.1.0-rc.2) contains an earlier build of `ociduet`. Use the instructions inside that kit.
 
 Two-node tools in the same series: [pgduet](https://github.com/fjvbn2003/pgduet) (PostgreSQL) · [mariaduet](https://github.com/fjvbn2003/mariaduet) (MariaDB) · [valkeyduet](https://github.com/fjvbn2003/valkeyduet) (Valkey) · [clickduet](https://github.com/fjvbn2003/clickduet) (ClickHouse) · [etcdduet](https://github.com/fjvbn2003/etcdduet) (etcd) · [weedduet](https://github.com/fjvbn2003/weedduet) (SeaweedFS) · [sqliteduet](https://github.com/fjvbn2003/sqliteduet) (SQLite) · [couchduet](https://github.com/fjvbn2003/couchduet) (CouchDB) · [natsduet](https://github.com/fjvbn2003/natsduet) (NATS JetStream) · [s3duet](https://github.com/fjvbn2003/s3duet) (S3) · [gitduet](https://github.com/fjvbn2003/gitduet) (Git). [Duet Lab](https://github.com/fjvbn2003/duet-lab) compares them and ships the offline kit.
 

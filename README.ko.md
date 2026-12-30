@@ -160,6 +160,11 @@ Skopeo와 컨테이너 런타임이 있으면 `make offline-reader`로 [복구 �
 설정과 원본 객체 6개가 모두 일치했습니다. Podman 4.9.3에서도 호스트용 이미지를
 로컬 태그 없이 불러왔습니다. 애플리케이션은 실행하지 않았습니다.
 
+[Ubuntu에서 실행한 시험](tests/ubuntu/two-guest.json)에서 A를 멈춘 뒤 B에 남은
+매니페스트 세 개와 블롭 세 개를 읽었습니다. 합계는 11,829바이트였습니다.
+내보낸 tar는 인덱스와 패딩을 포함해 20,480바이트입니다. tar를 다시 열어
+여섯 객체를 하나씩 꺼낸 뒤 원본과 바이트 단위로 대조했습니다.
+
 ## 복구 범위
 
 SHA-256 [OCI 이미지](https://github.com/opencontainers/image-spec/blob/main/manifest.md)와
@@ -175,7 +180,7 @@ SHA-256 [OCI 이미지](https://github.com/opencontainers/image-spec/blob/main/m
 전환 전에는 기존 쓰기 경로를 차단하고 B에서 고정한 다이제스트를 검증한 뒤 격리 환경에서 시험합니다.
 운영자가 확인한 후에만 배포 참조를 바꾸세요. 자동 승격이나 자동 트래픽 전환은 없습니다.
 
-위 실습은 `main` 기준입니다. [오프라인 묶음 v0.1.0-rc.2](https://github.com/fjvbn2003/duet-lab/releases/tag/v0.1.0-rc.2)에는 이 클라이언트와 별도 안내가 들어 있습니다.
+위 실습은 `main` 기준입니다. [오프라인 묶음 v0.1.0-rc.2](https://github.com/fjvbn2003/duet-lab/releases/tag/v0.1.0-rc.2)에는 이전 버전의 `ociduet`이 들어 있습니다. 그 묶음에서는 동봉한 안내를 따르세요.
 
 같은 시리즈의 두 노드 도구: [pgduet](https://github.com/fjvbn2003/pgduet/blob/main/README.ko.md) (PostgreSQL) · [mariaduet](https://github.com/fjvbn2003/mariaduet/blob/main/README.ko.md) (MariaDB) · [valkeyduet](https://github.com/fjvbn2003/valkeyduet/blob/main/README.ko.md) (Valkey) · [clickduet](https://github.com/fjvbn2003/clickduet/blob/main/README.ko.md) (ClickHouse) · [etcdduet](https://github.com/fjvbn2003/etcdduet/blob/main/README.ko.md) (etcd) · [weedduet](https://github.com/fjvbn2003/weedduet/blob/main/README.ko.md) (SeaweedFS) · [sqliteduet](https://github.com/fjvbn2003/sqliteduet/blob/main/README.ko.md) (SQLite) · [couchduet](https://github.com/fjvbn2003/couchduet/blob/main/README.ko.md) (CouchDB) · [natsduet](https://github.com/fjvbn2003/natsduet/blob/main/README.ko.md) (NATS JetStream) · [s3duet](https://github.com/fjvbn2003/s3duet/blob/main/README.ko.md) (S3) · [gitduet](https://github.com/fjvbn2003/gitduet/blob/main/README.ko.md) (Git). [Duet Lab](https://github.com/fjvbn2003/duet-lab/blob/main/README.ko.md)에서 전체 도구를 비교하고 오프라인 묶음을 받을 수 있습니다.
 
