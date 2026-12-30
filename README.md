@@ -1,6 +1,6 @@
 # ociduet
 
-[한국어](README.ko.md) · [Try locally](#move-a-tag-after-review) · [Interactive drill](https://fjvbn2003.github.io/duet-lab/tools.html?tool=ociduet) · [Wiki](https://github.com/fjvbn2003/ociduet/wiki) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [CI](https://github.com/fjvbn2003/ociduet/actions/workflows/ci.yml)
+[한국어](README.ko.md) · [Illustrated drill](#a-tag-moved-after-approval) · [Try locally](#move-a-tag-after-review) · [Interactive drill](https://fjvbn2003.github.io/duet-lab/tools.html?tool=ociduet) · [Wiki](https://github.com/fjvbn2003/ociduet/wiki) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [CI](https://github.com/fjvbn2003/ociduet/actions/workflows/ci.yml)
 
 **Keep a verified, digest-addressed copy of a release on a second OCI registry.**
 
@@ -44,6 +44,14 @@ B  team/app@sha256:…  ◄────  write missing blobs, images, then the i
 ```
 
 [See the experiment and alternatives](https://fjvbn2003.github.io/duet-lab/cases/ociduet.html) · [Two-VM trial](tests/two-guest.json)
+
+### A tag moved after approval
+
+[![The source tag moved to D2. B still names B0. The reviewed digest was D1.](docs/recovery.svg)](https://fjvbn2003.github.io/duet-lab/flow.html?tool=ociduet&lang=en&step=1)
+
+The local demo starts with the approved image already on B. In this trial, the source tag moves before the copy. D1, D2 and B0 stand for full digests. Use the full approved digest on B to verify the manifest and layers before deploying.
+
+[Interactive walkthrough](https://fjvbn2003.github.io/duet-lab/flow.html?tool=ociduet&lang=en&step=1) · [Watch the GIF](https://fjvbn2003.github.io/duet-lab/animations/ociduet.gif) · [Recovery checklist](https://github.com/fjvbn2003/duet-lab/wiki/Recovery-decisions)
 
 ## Do you already pin both references?
 

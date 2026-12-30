@@ -1,6 +1,6 @@
 # ociduet
 
-[English](README.md) · [로컬 실습](#검토가-끝난-뒤-태그-바꾸기) · [실패·복구 데모](https://fjvbn2003.github.io/duet-lab/tools.html?tool=ociduet&lang=ko) · [Wiki](https://github.com/fjvbn2003/ociduet/wiki) · [기여 방법](CONTRIBUTING.ko.md) · [보안 제보](SECURITY.md) · [CI](https://github.com/fjvbn2003/ociduet/actions/workflows/ci.yml)
+[English](README.md) · [그림으로 보기](#승인한-뒤-바뀐-태그) · [로컬 실습](#검토가-끝난-뒤-태그-바꾸기) · [실패·복구 데모](https://fjvbn2003.github.io/duet-lab/tools.html?tool=ociduet&lang=ko) · [Wiki](https://github.com/fjvbn2003/ociduet/wiki) · [기여 방법](CONTRIBUTING.ko.md) · [보안 제보](SECURITY.md) · [CI](https://github.com/fjvbn2003/ociduet/actions/workflows/ci.yml)
 
 **원본 레지스트리의 이미지 한 개를 두 번째 OCI 레지스트리에 복사하고, 모든 구성 요소를 SHA-256으로 검증합니다.**
 
@@ -32,6 +32,14 @@ python3 -B tests/demo.py --lang ko
 새 해시를 검토한 뒤 복사하세요. 마지막 줄은 미리 넣은 파일을 읽은 결과입니다. 실제 업로드 시험은 아래 `make integration`을 사용합니다.
 
 [실험 결과와 다른 방식 비교](https://fjvbn2003.github.io/duet-lab/cases/ko/ociduet.html) · [두 VM 실측](tests/two-guest.json)
+
+### 승인한 뒤 바뀐 태그
+
+[![원본 태그가 D2로 바뀌고 B의 태그는 B0을 가리킵니다. 검토한 원본은 D1입니다.](docs/recovery.ko.svg)](https://fjvbn2003.github.io/duet-lab/flow.html?tool=ociduet&lang=ko&step=1)
+
+로컬 예제에서는 승인한 이미지가 이미 B에 있습니다. 아래 실험에서는 전송 전에 A의 태그가 바뀝니다. D1, D2, B0은 그림에서만 쓰는 약칭입니다. 배포할 때는 B에서 승인한 전체 다이제스트로 매니페스트와 레이어를 확인하세요.
+
+[직접 조작하기](https://fjvbn2003.github.io/duet-lab/flow.html?tool=ociduet&lang=ko&step=1) · [짧은 GIF 보기](https://fjvbn2003.github.io/duet-lab/animations/ociduet.ko.gif) · [복구 전 확인 순서](https://github.com/fjvbn2003/duet-lab/wiki/Recovery-decisions-KO)
 
 ## 양쪽 모두 다이제스트를 고정하고 있나요?
 
