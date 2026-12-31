@@ -2,14 +2,19 @@
 
 import base64
 import json
+import os
+import signal
+import subprocess
+import sys
 import tarfile
 import tempfile
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from runtime import command, report
+from runtime import TOOL, command, report
 from sample import INDEX, attest, digest, encode, graph
 
 
@@ -38,6 +43,11 @@ class MockRegistry(BaseHTTPRequestHandler):
         self.send_header("Docker-Content-Digest", self.server.header or digest(data))
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
+        if path == self.server.hold:
+            self.wfile.write(data[:1])
+            self.server.holding.set()
+            self.server.release.wait(30)
+            return
         self.wfile.write(data)
 
     def do_POST(self):
@@ -56,7 +66,7 @@ def start_peer(on_cleanup):
     r.store = {}
     r.gets = []
     r.writes = []
-    r.header = r.redirect = None
+    r.header = r.redirect = r.hold = None
     r.upload = "/v2/team/demo/blobs/uploads/test-id"
     r.url = "http://127.0.0.1:%s/team/demo" % r.server_port
     on_cleanup(r.server_close)
@@ -437,3 +447,78 @@ class Registry(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             command("export", url, "--out", Path(directory) / "immutable.tar", status=1)
             self.assertEqual(list(Path(directory).iterdir()), [])
+
+    def stop(self, peer, key, place, args, signum, reader=True):
+        """Send a signal while the command holds a private copy and waits for the rest of one body."""
+        peer.hold, peer.holding, peer.release = key, threading.Event(), threading.Event()
+        self.addCleanup(peer.release.set)
+        with subprocess.Popen(
+            [sys.executable, str(TOOL), *map(str, args)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=dict(os.environ, TMPDIR=str(place)),
+        ) as p:
+            self.assertTrue(peer.holding.wait(15), "the transfer did not start")
+            self.assertEqual(len(list(place.iterdir())), 1)
+            if not reader:
+                p.stderr.close()
+            p.send_signal(signum)
+            p.send_signal(signal.SIGTERM)  # a second signal must not interrupt the cleanup
+            self.assertIn(p.wait(timeout=10), (-signum, -signal.SIGTERM))
+            errors = p.stderr.read() if reader else None
+        peer.hold = None
+        peer.release.set()
+        if reader:
+            self.assertIn(b"stopped by a signal", errors)
+            self.assertNotIn(b"Traceback", errors)
+        self.assertEqual(list(place.iterdir()), [])
+
+    def test_stop_signals_remove_the_private_copy(self):
+        approval = self.plan()["approval"]
+        blob = [x for x in self.objects if x.startswith("blobs/")][-1]
+        self.b.store = self.objects.copy()
+        with tempfile.TemporaryDirectory() as directory:
+            place = Path(directory)
+            pinned = self.b.url + "@" + self.root
+            for signum in (signal.SIGTERM, signal.SIGHUP):
+                with self.subTest(signal=signum):
+                    self.stop(self.a, blob, place, ["apply", *self.args, "--approve", approval], signum)
+                    self.stop(self.b, blob, place, ["export", pinned, "--out", place / "x.tar"], signum)
+            # The terminal is gone after SIGHUP, so the message cannot be written.
+            self.stop(self.b, blob, place, ["export", pinned, "--out", place / "x.tar"], signal.SIGHUP, False)
+            self.assertEqual(self.b.writes, [])
+            command("export", pinned, "--out", place / "x.tar")
+
+    def test_a_signal_ignored_by_the_caller_stays_ignored(self):
+        code = (
+            "import os, runpy, signal, sys\n"
+            "m = runpy.run_path(sys.argv[1])\n"
+            "g = m['main'].__globals__\n"
+            "g['perform'] = lambda *args: [os.kill(os.getpid(), x) for x in m['STOP_SIGNALS']] and 0\n"
+            "sys.argv = sys.argv[1:]\n"
+            "sys.exit(m['main']())\n"
+        )
+
+        def ignore():
+            for name in (signal.SIGTERM, signal.SIGHUP):
+                signal.signal(name, signal.SIG_IGN)
+
+        call = [sys.executable, "-c", code, str(TOOL), "apply", *self.args, "--approve", "a" * 64]
+        p = subprocess.run(call, capture_output=True, preexec_fn=ignore, timeout=8)
+        self.assertEqual((p.returncode, p.stderr), (0, b""))
+
+    def test_a_copy_left_by_a_killed_export_is_reported_and_kept(self):
+        self.b.store = self.objects.copy()
+        with tempfile.TemporaryDirectory() as directory:
+            old = Path(directory) / ".ociduet-old"
+            old.mkdir()
+            (old / "image.tar").write_bytes(b"partial")
+            (Path(directory) / ".ociduet-running").mkdir()
+            os.utime(old, (time.time() - 90000,) * 2)
+            call = ["export", self.b.url + "@" + self.root, "--out", str(Path(directory) / "x.tar")]
+            p = subprocess.run([sys.executable, str(TOOL), *call], capture_output=True, text=True, timeout=30)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertIn("unfinished copies older than one day beside --out: 1,", p.stderr)
+            self.assertIn(".ociduet-old", p.stderr)
+            self.assertNotIn("running", p.stderr)
+            self.assertEqual((old / "image.tar").read_bytes(), b"partial")

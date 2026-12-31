@@ -7,6 +7,11 @@ While the version is 0.x, any release may change commands, options or output.
 
 ## [Unreleased]
 
+- Remove the private copy when `apply` or `export` gets `SIGTERM` or `SIGHUP`.
+  A job stopped by `timeout` or `systemctl stop` left up to a full image in
+  `TMPDIR` or beside `--out` each time. The exit status is unchanged. A signal
+  that the caller ignores, for example with `nohup`, stays ignored. `SIGKILL` and
+  power loss still leave a copy, and `export` names one that is older than a day.
 - Copy, verify and export image indexes that contain BuildKit attestation
   manifests, with their `application/vnd.in-toto+json` layers as opaque blobs.
   Both the image form and the artifact form, the default since BuildKit 0.32,

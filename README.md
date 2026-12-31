@@ -131,6 +131,11 @@ a full cleanup cycle before relying on it.
 - Publication uses children before parents and verifies the destination.
   An interrupted upload can leave partial content. Inspect a new plan
   and approve only the remaining work. There is no cross-registry transaction.
+- On `SIGTERM` or `SIGHUP`, for example from `timeout` or `systemctl stop`,
+  `apply` and `export` remove their private copy and end with that signal.
+  `SIGKILL` and power loss leave it, with readable image data. `apply` keeps it
+  in `TMPDIR` and `export` in `.ociduet-*` beside `--out`. The next `export` into
+  that directory names one that is older than a day and deletes nothing.
 - `check` and `verify` read complete payloads. Schedule for the expected
   storage and network load. The approval hash is reproducible and grants
   no access by itself. Control who has write credentials separately.

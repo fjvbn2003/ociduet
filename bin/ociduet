@@ -11,16 +11,23 @@ import io
 import json
 import os
 import re
+import shutil
 import signal
 import ssl
+import stat
 import sys
 import tarfile
 import tempfile
+import time
 from pathlib import Path
 from urllib.parse import parse_qsl, quote, urlsplit
 
 VERSION = "0.2.0"
 TOOL = "ociduet"
+DAY = 86400
+STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP)
+STOPPED = []
+PRIVATE = []
 
 
 class Refused(Exception):
@@ -41,6 +48,68 @@ class Deadline(Exception):
 
 def expired(*_):
     raise Deadline()
+
+
+class Stopped(BaseException):
+    """SIGTERM or SIGHUP. Unwind so that the private copy is removed."""
+
+
+def stop(signum, _):
+    # Neither a second signal nor the deadline may interrupt the cleanup.
+    signal.alarm(0)
+    for name in STOP_SIGNALS:
+        # Python prints an error if a pending signal finds SIG_IGN here.
+        signal.signal(name, lambda *_: None)
+    STOPPED.append(signum)
+    raise Stopped()
+
+
+@contextlib.contextmanager
+def private_copy(**place):
+    # Deliver a signal only after the new directory is on the removal list.
+    before = signal.pthread_sigmask(signal.SIG_BLOCK, STOP_SIGNALS)
+    copy = tempfile.TemporaryDirectory(**place)
+    PRIVATE.append(copy.name)
+    with copy as work:
+        signal.pthread_sigmask(signal.SIG_SETMASK, before)
+        yield Path(work)
+
+
+def remove_private():
+    # The directory is still there if a signal interrupted its first removal.
+    for path in PRIVATE:
+        shutil.rmtree(path, ignore_errors=True)
+
+
+def finish_stopped():
+    remove_private()
+    with contextlib.suppress(OSError):  # the terminal or the reader of stderr may be gone
+        print(
+            TOOL + ": stopped by a signal. Check the standby and any --out file before retrying.",
+            file=sys.stderr,
+        )
+    # Keep the usual exit status for a stopped process.
+    signal.signal(STOPPED[0], signal.SIG_DFL)
+    os.kill(os.getpid(), STOPPED[0])
+    os._exit(128 + STOPPED[0])  # the first process in a container ignores its own signal
+
+
+def report_leftovers(directory):
+    """SIGKILL and power loss leave a copy. No run lasts longer than the maximum --timeout."""
+    found = []
+    for path in directory.glob(".ociduet-*"):
+        try:
+            info = path.lstat()
+        except OSError:
+            continue
+        if stat.S_ISDIR(info.st_mode) and time.time() - info.st_mtime > DAY:
+            found.append(path.name)
+    if found:
+        print(
+            "ociduet: unfinished copies older than one day beside --out: %d, for example %s. "
+            "Inspect and remove them" % (len(found), min(found)),
+            file=sys.stderr,
+        )
 
 
 def need(ok, message):
@@ -213,7 +282,7 @@ def options(description, source, dest):
                 output.add_argument("--prometheus", action="store_true")
         limits(cmd)
     args = parser.parse_args()
-    if not 1 <= args.timeout <= 86400:
+    if not 1 <= args.timeout <= DAY:
         raise Usage("--timeout must be between 1 and 86400")
     if args.cmd in ("audit", "export"):
         if "@" in args.target:
@@ -237,6 +306,10 @@ def main():
         args = parse_arguments()
         signal.signal(signal.SIGALRM, expired)
         signal.alarm(args.timeout)
+        if args.cmd in ("apply", "export"):
+            for name in STOP_SIGNALS:
+                if signal.getsignal(name) != signal.SIG_IGN:  # keep nohup working
+                    signal.signal(name, stop)
         try:
             context = ssl.create_default_context(cafile=args.ca_file)
         except (ValueError, OSError):
@@ -257,12 +330,20 @@ def main():
         print(TOOL + ": deadline exceeded. Inspect both endpoints before retrying.", file=sys.stderr)
     except Refused as error:
         print(TOOL + ":", error, file=sys.stderr)
+    except Stopped:
+        pass
     except (OSError, ValueError, EOFError, tarfile.TarError, RecursionError, OverflowError):
         print(TOOL + ": could not validate the response or complete local I/O", file=sys.stderr)
     except KeyboardInterrupt:
         print(TOOL + ": interrupted. Review a fresh plan before retrying.", file=sys.stderr)
     finally:
         signal.alarm(0)
+        remove_private()
+        if STOPPED:
+            finish_stopped()
+        for name in STOP_SIGNALS:
+            if signal.getsignal(name) is stop:  # nothing is left to remove
+                signal.signal(name, signal.SIG_DFL)
     return 1
 
 
@@ -618,11 +699,8 @@ def audit(args, target):
         if args.cmd == "export":
             if str(args.out) == "-" or os.path.lexists(args.out) or not args.out.parent.is_dir():
                 raise Refused("choose a new archive filename inside an existing private directory")
-            work = Path(
-                cleanup.enter_context(
-                    tempfile.TemporaryDirectory(dir=args.out.parent, prefix=".ociduet-")
-                )
-            )
+            report_leftovers(args.out.parent)
+            work = cleanup.enter_context(private_copy(dir=args.out.parent, prefix=".ociduet-"))
         graph = Graph(registry, args, work)
         key = graph.load("sha256:" + args.expect_sha256)
         manifests = sum(obj["kind"] == "manifests" for obj in graph.objects)
@@ -642,7 +720,7 @@ def audit(args, target):
 def perform(args, a, b):
     src, dst = Registry(a), Registry(b)
     with contextlib.ExitStack() as cleanup:
-        work = Path(cleanup.enter_context(tempfile.TemporaryDirectory())) if args.cmd == "apply" else None
+        work = cleanup.enter_context(private_copy()) if args.cmd == "apply" else None
         graph = Graph(src, args, work)
         nodes = dict(a=False, b=False)
         reasons = []
@@ -719,4 +797,7 @@ def perform(args, a, b):
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except Stopped:  # the signal came while main() was returning
+        finish_stopped()
